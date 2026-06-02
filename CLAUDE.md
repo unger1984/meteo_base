@@ -10,8 +10,8 @@ be in Russian.
 
 Firmware for a weather station on **ESP32** (30-pin DevKit, CH340). Real-time
 clock (DS3231), temperature, OLED display with an encoder-driven screen
-carousel, alarm clock, Wi-Fi captive portal. A distributed ESP-NOW system is
-planned next.
+carousel, alarm clock, Wi-Fi (AP captive portal **or** STA client) with a
+password-protected web UI. A distributed ESP-NOW system is planned next.
 
 ## Build & flash
 
@@ -37,8 +37,8 @@ planned next.
 | `bus/` | I2C buses (two: sensors I2C0, display I2C1) |
 | `drivers/` | C peripheral drivers |
 | `display/` | U8g2 engine only (`display.c/.h`) |
-| `programs/` | C++ layer: `Program`, `ProgramManager`, programs, settings |
-| `net/` | captive portal + `www/` |
+| `programs/` | C++ layer: `Program`, `ProgramManager`, programs, settings, `wifi_screen`, `text_editor` |
+| `net/` | Wi-Fi manager (`captive_portal`: AP captive portal + STA client + scan), web API (`web_api`), `www/` |
 
 ## UI architecture
 
@@ -53,6 +53,10 @@ planned next.
 - **Settings** are declarative (`Setting` field list → editor + NVS;
   `programs/setting.hpp`, `settings_nvs`). NVS is written rarely (only on exit
   from edit mode) — flash wear is a non-issue. Never write time/temperature to NVS.
+  Editing is two-level; `SettingType::Action` items open a nested sub-screen.
+- **Wi-Fi** is a `WifiScreen` nested inside `SettingsProgram` (not a carousel
+  program); the web API (`net/web_api`) mirrors it as the single source of truth.
+  Reusable encoder editors: `TextEditor`, `IpEditor`, `StaticIpEditor`.
 
 ## Conventions
 
