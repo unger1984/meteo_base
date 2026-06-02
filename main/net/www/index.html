@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Метеостанция — настройка</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <h1>🌡️ Метеостанция</h1>
+
+  <div class="card">
+    <b>Статус:</b> <span id="status">загрузка…</span>
+  </div>
+
+  <div class="card">
+    <h2>Управление</h2>
+    <label class="switch">
+      <input type="checkbox" id="blink-toggle">
+      <span class="slider"></span>
+      <span class="switch-label">Мигание светодиодом</span>
+    </label>
+  </div>
+
+  <div class="card">
+    <h2>Датчики (тестовые данные)</h2>
+    <table id="sensors">
+      <thead>
+        <tr><th>Имя</th><th>Темп.</th><th>Влажн.</th><th>Канал</th></tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

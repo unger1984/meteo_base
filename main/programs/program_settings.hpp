@@ -1,0 +1,54 @@
+#pragma once
+
+#include <cstdint>
+#include "program.hpp"
+#include "setting.hpp"
+
+// Экран «Настройки»: список полей, редактируется энкодером (долгое нажатие —
+// вход в правку; поворот меняет текущее поле, короткое — к следующему, после
+// последнего — выход). Значения сохраняются в NVS. Пункт «Мелодия» виден
+// только при включённом будильнике.
+class SettingsProgram : public Program {
+public:
+    const char *name() const override { return "settings"; }
+    void draw(u8g2_t *u8g2, int xOff) override;
+    bool handleInput(InputEvent ev) override;
+    bool isBusy() const override { return editing_; }
+    bool inAutocycle() const override { return false; }  // не мелькать в автопрокрутке
+
+    // Загрузить значения из NVS и применить (вызвать после nvs init + add).
+    void load();
+
+    // Доступ к настройкам будильника (для AlarmProgram на этапе 4).
+    bool alarmEnabled() const { return alarmOn_ != 0; }
+    int  alarmMelody() const  { return melody_; }
+
+private:
+    // Значения-источники правды.
+    int brightness_ = 80;   // %
+    int autoCycle_  = 5;    // секунды
+    int alarmOn_    = 0;    // 0/1
+    int melody_     = 1;    // 1 — Тетрис, 2 — Катюша
+
+    static constexpr int COUNT = 4;
+    static constexpr int IDX_MELODY = 3;  // условный пункт
+
+    Setting settings_[COUNT] = {
+        { "bright", "Яркость",       SettingType::Int,  &brightness_, 10, 100, " %" },
+        { "auto",   "Автопрокрутка", SettingType::Int,  &autoCycle_,   2,  30, " с" },
+        { "alarm",  "Будильник",     SettingType::Bool, &alarmOn_,      0,   1, ""   },
+        { "melody", "Мелодия",       SettingType::Int,  &melody_,       1,   2, ""   },
+    };
+
+    bool     editing_ = false;
+    int      cursor_  = 0;          // индекс среди ВИДИМЫХ полей
+    uint32_t lastActivityMs_ = 0;
+
+    bool isVisible(int realIdx) const;
+    int  visibleCount() const;
+    int  visibleToReal(int visIdx) const;
+    void changeCurrent(int dir);
+    void formatValue(int realIdx, char *out, int n) const;
+    void applyLive();
+    void save();
+};
