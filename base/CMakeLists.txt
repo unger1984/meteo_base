@@ -1,4 +1,4 @@
-# Корневой CMakeLists проекта ESP-IDF.
+# CMakeLists проекта основной платы (ESP32).
 # Подключает систему сборки ESP-IDF и объявляет проект.
 cmake_minimum_required(VERSION 3.16)
 

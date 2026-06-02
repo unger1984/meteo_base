@@ -48,28 +48,42 @@ DIY-метеостанция на **ESP32** с OLED-дисплеем, повор
 
 ## Сборка
 
-Проект на ESP-IDF v6.0.1. Зависимости (`u8g2` — vendored в `components/`,
-`cjson`/`button`/`knob` — из ESP Component Registry) подтягиваются при сборке.
+ESP-IDF v6.0.1. Это **монорепо** — основная плата и ноды собираются по
+отдельности, каждая из своей папки:
 
 ```sh
-idf.py build
-idf.py -p <PORT> flash monitor
+# Основная плата (ESP32)
+cd base && idf.py build && idf.py -p <PORT> flash monitor
+
+# Нода (ESP32-C3), напр. remote-temp — первый раз задать цель
+cd remote-temp && idf.py set-target esp32c3 && idf.py build && idf.py -p <PORT> flash
 ```
+
+Зависимости базы (`u8g2` — vendored, `cjson`/`button`/`knob` — из ESP Component
+Registry) подтягиваются при сборке.
 
 ## Структура проекта
 
+Монорепо: основная плата `base/` и ноды — каждая нода это отдельный проект
+ESP-IDF в своей папке в корне, названной по ней (`remote-temp/`, далее `indoor/`
+и т.п.). В VSCode — мульти-рут workspace; активный проект ESP-IDF переключается
+командой «ESP-IDF: Pick a workspace folder».
+
 ```
-main/
-  bus/       — шины I2C
-  drivers/   — драйверы периферии (C): blink, buzzer, ds3231, encoder
-  display/   — движок дисплея U8g2 (C)
-  programs/  — слой UI (C++): программы карусели, менеджер, настройки,
-               Wi-Fi (wifi_screen), текстовый редактор (text_editor)
-  net/       — Wi-Fi (captive-портал AP + клиент STA), веб-API и статика
-components/
-  u8g2/      — графическая библиотека (vendored)
-docs/
-  PINOUT.md  — распиновка
+base/        — основная плата (ESP32): дисплей, часы, UI, Wi-Fi, веб
+  main/
+    bus/       — шины I2C
+    drivers/   — драйверы периферии (C): blink, buzzer, ds3231, encoder
+    display/   — движок дисплея U8g2 (C)
+    programs/  — слой UI (C++): карусель, менеджер, настройки,
+                 Wi-Fi (wifi_screen), текстовый ввод (text_editor)
+    net/       — Wi-Fi (captive-портал AP + клиент STA), веб-API, статика
+  components/u8g2/  — графическая библиотека (vendored)
+remote-temp/ — нода: уличный датчик temp/влажности/давления — AHT20+BMP280
+               по I2C, ESP32-C3 (в разработке)
+docs/        — PINOUT.md, POWER.md
 ```
+
+ESP-NOW-связь между базой и нодой (и общий код для неё) появится позже.
 
 Архитектура описана в [`CLAUDE.md`](CLAUDE.md).

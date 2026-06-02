@@ -11,7 +11,25 @@ be in Russian.
 Firmware for a weather station on **ESP32** (30-pin DevKit, CH340). Real-time
 clock (DS3231), temperature, OLED display with an encoder-driven screen
 carousel, alarm clock, Wi-Fi (AP captive portal **or** STA client) with a
-password-protected web UI. A distributed ESP-NOW system is planned next.
+password-protected web UI. Remote ESP-NOW sensor nodes (ESP32-C3) are in progress.
+
+## Repository layout (monorepo)
+
+The main board plus per-node projects. Each node is its own ESP-IDF project in a
+flat folder named after it (no `node`/`nodes` prefix). In VSCode use a multi-root
+workspace (switch the active project with the "ESP-IDF: Pick a workspace folder"
+command):
+
+| Folder | Target | Contents |
+|--------|--------|----------|
+| `base/` | ESP32 | main board: display, RTC, UI, Wi-Fi, web — the bulk of the code |
+| `remote-temp/` | ESP32-C3 | node: outdoor temp/humidity/pressure sensor (in progress) |
+
+More nodes get their own sibling folders (`indoor/`, etc.). Repo-level
+`README.md`, `CLAUDE.md`, `docs/` stay at root. Each project has its own
+`sdkconfig`/target; run `idf.py set-target esp32c3` once in a C3 node folder. A
+`common/` folder for shared code (ESP-NOW protocol) will be added when ESP-NOW
+work starts.
 
 ## Build & flash
 
@@ -30,7 +48,7 @@ password-protected web UI. A distributed ESP-NOW system is planned next.
 - C headers are wrapped in `extern "C"` guards; `app_main` is `extern "C"`.
   Exceptions/RTTI are disabled (IDF default).
 
-## `main/` layout
+## `base/main/` layout
 
 | Folder | Contents |
 |--------|----------|
