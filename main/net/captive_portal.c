@@ -23,6 +23,7 @@
 #include "cJSON.h"
 #include "blink.h"
 #include "ds3231.h"
+#include "web_api.hpp"
 
 #define AP_SSID     "Meteo-Setup"
 #define AP_CHANNEL  1
@@ -32,9 +33,10 @@
 static const char *TAG = "captive";
 
 // Статика веб-портала, вшитая через EMBED_TXTFILES в CMakeLists.
-extern const char index_html_start[] asm("_binary_index_html_start");
-extern const char style_css_start[]  asm("_binary_style_css_start");
-extern const char app_js_start[]     asm("_binary_app_js_start");
+extern const char index_html_start[]    asm("_binary_index_html_start");
+extern const char settings_html_start[] asm("_binary_settings_html_start");
+extern const char style_css_start[]      asm("_binary_style_css_start");
+extern const char app_js_start[]         asm("_binary_app_js_start");
 
 // ---------------------------------------------------------------------------
 // HTTP-обработчики
@@ -43,6 +45,13 @@ static esp_err_t root_get_handler(httpd_req_t *req)
 {
     httpd_resp_set_type(req, "text/html");
     httpd_resp_send(req, index_html_start, HTTPD_RESP_USE_STRLEN);
+    return ESP_OK;
+}
+
+static esp_err_t settings_get_handler(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "text/html");
+    httpd_resp_send(req, settings_html_start, HTTPD_RESP_USE_STRLEN);
     return ESP_OK;
 }
 
@@ -65,7 +74,9 @@ static esp_err_t js_get_handler(httpd_req_t *req)
 static esp_err_t captive_handler(httpd_req_t *req, httpd_err_code_t err)
 {
     (void)err;
-    ESP_LOGI(TAG, "captive: %s -> 302", req->uri);
+    // Телефоны постоянно дёргают /generate_204, /favicon.ico для проверки сети —
+    // редирект штатный, в info не сыплем (иначе спам), только debug.
+    ESP_LOGD(TAG, "captive: %s -> 302", req->uri);
     httpd_resp_set_status(req, "302 Found");
     httpd_resp_set_hdr(req, "Location", "http://" PORTAL_IP "/");
     httpd_resp_set_hdr(req, "Connection", "close");
@@ -110,24 +121,6 @@ static esp_err_t api_blink_post(httpd_req_t *req)
     return send_blink_state(req);  // отвечаем актуальным состоянием
 }
 
-// GET /api/time — текущие дата/время и температура из DS3231.
-static esp_err_t api_time_get(httpd_req_t *req)
-{
-    ds3231_time_t t;
-    float temp = 0.0f;
-    char resp[80];
-    if (ds3231_get_time(&t) == ESP_OK) {
-        ds3231_get_temperature(&temp);
-        snprintf(resp, sizeof(resp),
-                 "{\"datetime\":\"%02u.%02u.%04u %02u:%02u:%02u\",\"temp\":%.1f}",
-                 t.day, t.month, t.year, t.hours, t.minutes, t.seconds, temp);
-    } else {
-        snprintf(resp, sizeof(resp), "{\"datetime\":null}");
-    }
-    httpd_resp_set_type(req, "application/json");
-    return httpd_resp_send(req, resp, HTTPD_RESP_USE_STRLEN);
-}
-
 static void start_webserver(void)
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
@@ -137,6 +130,11 @@ static void start_webserver(void)
     // зависшие соединения при нехватке.
     config.max_open_sockets = 7;   // максимум при дефолтном LWIP_MAX_SOCKETS=10
     config.lru_purge_enable = true;
+    config.max_uri_handlers = 16;  // портал + веб-API (>8 по умолчанию)
+
+    // Глушим warning «URI not found» от сервера — это штатные connectivity-проверки
+    // телефонов (/generate_204, /favicon.ico), которые мы и так редиректим.
+    esp_log_level_set("httpd_uri", ESP_LOG_ERROR);
 
     httpd_handle_t server = NULL;
     if (httpd_start(&server, &config) != ESP_OK) {
@@ -145,17 +143,16 @@ static void start_webserver(void)
     }
 
     httpd_uri_t root = { .uri = "/",          .method = HTTP_GET, .handler = root_get_handler };
+    httpd_uri_t sett = { .uri = "/settings",  .method = HTTP_GET, .handler = settings_get_handler };
     httpd_uri_t css  = { .uri = "/style.css", .method = HTTP_GET, .handler = css_get_handler };
     httpd_uri_t js   = { .uri = "/app.js",    .method = HTTP_GET, .handler = js_get_handler };
-    httpd_uri_t api_blink_g = { .uri = "/api/blink", .method = HTTP_GET,  .handler = api_blink_get };
-    httpd_uri_t api_blink_p = { .uri = "/api/blink", .method = HTTP_POST, .handler = api_blink_post };
-    httpd_uri_t api_time_g  = { .uri = "/api/time",  .method = HTTP_GET,  .handler = api_time_get };
     httpd_register_uri_handler(server, &root);
+    httpd_register_uri_handler(server, &sett);
     httpd_register_uri_handler(server, &css);
     httpd_register_uri_handler(server, &js);
-    httpd_register_uri_handler(server, &api_blink_g);
-    httpd_register_uri_handler(server, &api_blink_p);
-    httpd_register_uri_handler(server, &api_time_g);
+
+    // REST-обработчики веб-API (данные, логин, настройки) — в C++ мосте.
+    web_api_register(server);
 
     httpd_register_err_handler(server, HTTPD_404_NOT_FOUND, captive_handler);
 

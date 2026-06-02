@@ -22,6 +22,7 @@
 extern "C" {
 #include "ds3231.h"
 #include "buzzer.h"
+#include "cJSON.h"
 }
 
 namespace {
@@ -59,6 +60,22 @@ void AlarmProgram::save()
         { "mm", "", SettingType::Int, &minute_, 0, 59, "" },
     };
     settings_nvs_save(NVS_NS, list, 2);
+}
+
+void AlarmProgram::webToJson(cJSON *root) const
+{
+    cJSON_AddNumberToObject(root, "alarm_h", hour_);
+    cJSON_AddNumberToObject(root, "alarm_m", minute_);
+}
+
+void AlarmProgram::webFromJson(cJSON *root)
+{
+    cJSON *h = cJSON_GetObjectItem(root, "alarm_h");
+    cJSON *m = cJSON_GetObjectItem(root, "alarm_m");
+    bool changed = false;
+    if (cJSON_IsNumber(h)) { int v = (int)h->valuedouble; if (v >= 0 && v <= 23) { hour_ = v; changed = true; } }
+    if (cJSON_IsNumber(m)) { int v = (int)m->valuedouble; if (v >= 0 && v <= 59) { minute_ = v; changed = true; } }
+    if (changed) save();
 }
 
 // --- Звонок -------------------------------------------------------------------

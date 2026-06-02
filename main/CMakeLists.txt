@@ -21,12 +21,14 @@ idf_component_register(
         "programs/program_manager.cpp"
         "programs/settings_nvs.cpp"
         "net/captive_portal.c"
+        "net/web_api.cpp"
     INCLUDE_DIRS "." "bus" "drivers" "display" "programs" "net"
     REQUIRES esp_wifi nvs_flash esp_netif esp_event esp_driver_gpio esp_driver_i2c esp_driver_ledc esp_http_server lwip u8g2
     # Вшиваем статику веб-портала в прошивку. EMBED_TXTFILES добавляет
     # завершающий \0, поэтому массивы можно отдавать как C-строки.
     EMBED_TXTFILES
         "net/www/index.html"
+        "net/www/settings.html"
         "net/www/style.css"
         "net/www/app.js"
 )

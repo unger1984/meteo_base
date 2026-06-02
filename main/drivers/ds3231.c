@@ -191,6 +191,8 @@ static void ds3231_task(void *arg)
         }
     }
 
+    bool was_ok = false;   // была ли уже успешная связь (для честного лога)
+
     while (true) {
         ds3231_time_t now;
         float temp = 0.0f;
@@ -203,10 +205,15 @@ static void ds3231_task(void *arg)
             s_temp = temp;
             s_valid = true;
             taskEXIT_CRITICAL(&s_mux);
-        } else {
-            // Не сбрасываем кэш — потребители показывают последнее валидное.
-            ESP_LOGW(TAG, "DS3231 не ответил (проверь контакт 0x68): %s",
-                     esp_err_to_name(e_time != ESP_OK ? e_time : e_temp));
+
+            if (!was_ok) {   // первый успех — сообщаем, что часы заработали
+                was_ok = true;
+                ESP_LOGI(TAG, "DS3231 на 0x%02X: связь есть, часы идут", DS3231_ADDR);
+            }
+        } else if (was_ok) {
+            // Сообщаем только о ПОТЕРЕ связи (после работы), а не о холодном старте.
+            was_ok = false;
+            ESP_LOGW(TAG, "DS3231 перестал отвечать (проверь контакт 0x%02X)", DS3231_ADDR);
         }
         vTaskDelay(pdMS_TO_TICKS(DS3231_READ_PERIOD_MS));
     }
@@ -233,26 +240,17 @@ esp_err_t ds3231_start(void)
         return err;
     }
 
-    // DS3231 после подачи питания отвечает не сразу — тихо ретраим опрос до ~1с.
-    // На это время глушим служебный спам I2C-драйвера (timeout/GPIO not usable),
-    // иначе при холодном старте он сыплет ошибками, пока чип просыпается.
+    // DS3231 после подачи питания отвечает не сразу — тихо ретраим опрос до ~1с,
+    // глуша служебный спам I2C-драйвера (timeout/GPIO not usable), пока чип
+    // просыпается. Результат не логируем: задача сама сообщит, когда заработает.
     esp_log_level_set("i2c.master", ESP_LOG_NONE);
     esp_log_level_set("i2c.common", ESP_LOG_NONE);
-    err = ESP_FAIL;
     for (int i = 0; i < 20; ++i) {
-        err = i2c_master_probe(bus, DS3231_ADDR, pdMS_TO_TICKS(50));
-        if (err == ESP_OK) break;
+        if (i2c_master_probe(bus, DS3231_ADDR, pdMS_TO_TICKS(50)) == ESP_OK) break;
         vTaskDelay(pdMS_TO_TICKS(50));
     }
     esp_log_level_set("i2c.master", ESP_LOG_INFO);
     esp_log_level_set("i2c.common", ESP_LOG_INFO);
-
-    if (err == ESP_OK) {
-        ESP_LOGI(TAG, "DS3231 найден на 0x%02X", DS3231_ADDR);
-    } else {
-        ESP_LOGW(TAG, "DS3231 не ответил за ~1с (0x%02X) — задача продолжит попытки",
-                 DS3231_ADDR);
-    }
 
     xTaskCreate(ds3231_task, "ds3231", 4096, NULL, 5, NULL);
     return ESP_OK;

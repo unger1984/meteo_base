@@ -20,6 +20,10 @@
 #include "program_manager.hpp"
 #include "settings_nvs.hpp"
 
+extern "C" {
+#include "cJSON.h"
+}
+
 namespace {
 
 constexpr uint32_t EDIT_HOLD_MS       = 700;
@@ -84,6 +88,36 @@ void SettingsProgram::load()
 {
     settings_nvs_load(NVS_NS, settings_, COUNT);
     applyLive();
+}
+
+void SettingsProgram::webToJson(cJSON *root) const
+{
+    for (int i = 0; i < COUNT; ++i) {
+        const Setting &s = settings_[i];
+        if (s.type == SettingType::Bool) cJSON_AddBoolToObject(root, s.key, *s.value != 0);
+        else                             cJSON_AddNumberToObject(root, s.key, *s.value);
+    }
+}
+
+void SettingsProgram::webFromJson(cJSON *root)
+{
+    for (int i = 0; i < COUNT; ++i) {
+        Setting &s = settings_[i];
+        cJSON *item = cJSON_GetObjectItem(root, s.key);
+        if (!item) continue;
+        int v;
+        if (s.type == SettingType::Bool) {
+            // Принимаем и JSON-bool, и число (0/1) — фронт может прислать любое.
+            v = (cJSON_IsTrue(item) || (cJSON_IsNumber(item) && item->valuedouble != 0)) ? 1 : 0;
+        } else if (cJSON_IsNumber(item)) {
+            v = (int)item->valuedouble;
+        } else continue;
+        if (v < s.min) v = s.min;
+        if (v > s.max) v = s.max;
+        *s.value = v;
+    }
+    applyLive();
+    save();
 }
 
 // --- Ввод ---------------------------------------------------------------------

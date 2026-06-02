@@ -3,35 +3,35 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Метеостанция — настройка</title>
+  <title>Метеостанция</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
   <h1>🌡️ Метеостанция</h1>
 
   <div class="card">
-    <b>Статус:</b> <span id="status">загрузка…</span>
+    <div class="row"><span>Дата</span><b id="date">—</b></div>
+    <div class="row"><span>Время</span><b id="time">—</b></div>
+    <div class="row"><span>Температура</span><b id="temp">—</b></div>
   </div>
 
-  <div class="card">
-    <h2>Управление</h2>
-    <label class="switch">
-      <input type="checkbox" id="blink-toggle">
-      <span class="slider"></span>
-      <span class="switch-label">Мигание светодиодом</span>
-    </label>
-  </div>
+  <a class="btn" href="/settings">⚙️ Настройки</a>
 
-  <div class="card">
-    <h2>Датчики (тестовые данные)</h2>
-    <table id="sensors">
-      <thead>
-        <tr><th>Имя</th><th>Темп.</th><th>Влажн.</th><th>Канал</th></tr>
-      </thead>
-      <tbody></tbody>
-    </table>
-  </div>
-
-  <script src="/app.js"></script>
+  <script>
+    const $ = id => document.getElementById(id);
+    async function update() {
+      try {
+        const r = await fetch('/api/data');
+        const j = await r.json();
+        if (j.date) {
+          $('date').textContent = j.date;
+          $('time').textContent = j.time;
+          $('temp').textContent = (typeof j.temp === 'number' ? j.temp.toFixed(1) : j.temp) + ' °C';
+        }
+      } catch (e) { /* нет связи — оставляем прочерки */ }
+    }
+    update();
+    setInterval(update, 1000);
+  </script>
 </body>
 </html>

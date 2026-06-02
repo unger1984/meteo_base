@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Настройки — Метеостанция</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <h1>⚙️ Настройки</h1>
+
+  <!-- Форма входа (показывается, если нет сессии) -->
+  <div id="login" class="card" style="display:none">
+    <div class="row"><span>Пароль</span><input type="password" id="pw"></div>
+    <button class="btn" id="btnLogin">Войти</button>
+    <p id="loginErr" class="err"></p>
+  </div>
+
+  <!-- Форма настроек (после входа) -->
+  <div id="form" class="card" style="display:none">
+    <div class="row"><span>Яркость, %</span><input type="number" id="bright" min="10" max="100"></div>
+    <div class="row"><span>Автопрокрутка, с</span><input type="number" id="auto" min="2" max="30"></div>
+    <div class="row"><span>Будильник</span><input type="checkbox" id="alarm"></div>
+    <div id="alarmBox">
+      <div class="row"><span>Время будильника</span>
+        <span><input type="number" id="ah" min="0" max="23"> : <input type="number" id="am" min="0" max="59"></span>
+      </div>
+      <div class="row"><span>Мелодия</span>
+        <select id="melody">
+          <option value="1">Тетрис</option>
+          <option value="2">Катюша</option>
+        </select>
+      </div>
+    </div>
+    <button class="btn" id="btnSave">Сохранить</button>
+    <button class="btn2" id="btnClock">Синхронизировать время с этим устройством</button>
+    <p id="msg" class="ok"></p>
+    <button class="btn2" id="btnLogout">Выйти</button>
+  </div>
+
+  <a class="btn2" href="/">← К данным</a>
+
+  <script>
+    const $ = id => document.getElementById(id);
+    const show = id => { $('login').style.display = id === 'login' ? 'block' : 'none';
+                         $('form').style.display  = id === 'form'  ? 'block' : 'none'; };
+    const toggleAlarm = () => { $('alarmBox').style.display = $('alarm').checked ? 'block' : 'none'; };
+
+    async function load() {
+      const r = await fetch('/api/config');
+      if (r.status === 401) { show('login'); return; }
+      const j = await r.json();
+      $('bright').value = j.bright; $('auto').value = j.auto;
+      $('alarm').checked = !!j.alarm;
+      $('ah').value = j.alarm_h; $('am').value = j.alarm_m; $('melody').value = j.melody;
+      toggleAlarm();
+      show('form');
+    }
+
+    $('btnLogin').onclick = async () => {
+      const r = await fetch('/api/login', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: $('pw').value }) });
+      if (r.ok) { $('loginErr').textContent = ''; load(); }
+      else $('loginErr').textContent = 'Неверный пароль';
+    };
+
+    $('btnSave').onclick = async () => {
+      await fetch('/api/config', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bright: +$('bright').value, auto: +$('auto').value,
+          alarm: $('alarm').checked ? 1 : 0, melody: +$('melody').value,
+          alarm_h: +$('ah').value, alarm_m: +$('am').value }) });
+      $('msg').textContent = 'Сохранено ✓';
+      setTimeout(() => $('msg').textContent = '', 1500);
+    };
+
+    $('btnClock').onclick = async () => {
+      const d = new Date();
+      await fetch('/api/clock', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ h: d.getHours(), mi: d.getMinutes(),
+          d: d.getDate(), mo: d.getMonth() + 1, y: d.getFullYear() }) });
+      $('msg').textContent = 'Время установлено ✓';
+      setTimeout(() => $('msg').textContent = '', 1500);
+    };
+
+    $('btnLogout').onclick = async () => { await fetch('/api/logout', { method: 'POST' }); show('login'); };
+    $('alarm').addEventListener('change', toggleAlarm);
+
+    load();
+  </script>
+</body>
+</html>

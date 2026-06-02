@@ -4,6 +4,8 @@
 #include "program.hpp"
 #include "program_settings.hpp"
 
+struct cJSON;  // forward (для веб-API)
+
 // Будильник. Экран как часы, но сверху надпись «Будильник» и показывается
 // установленное время срабатывания. Настраивается как часы (часы/минуты).
 // Доступен только когда включён в настройках. При совпадении времени —
@@ -24,6 +26,10 @@ public:
     bool enabled() const override;                        // только если включён
 
     void load();   // время будильника из NVS
+
+    // Веб-API: время будильника ↔ JSON (поля alarm_h / alarm_m).
+    void webToJson(cJSON *root) const;
+    void webFromJson(cJSON *root);
 
 private:
     SettingsProgram *settings_ = nullptr;

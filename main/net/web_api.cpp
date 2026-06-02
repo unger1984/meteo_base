@@ -1,0 +1,260 @@
+/*
+ * Веб-API метеостанции (C++ мост к программам).
+ *
+ * Модель доступа: чтение данных датчиков — публично; изменение настроек —
+ * только под сессией. Сессия открывается /api/login (пароль), хранится как
+ * случайный токен в cookie; токены живут в ОЗУ до перезагрузки/logout.
+ *
+ * Этап 1: сессии + публичный /api/data + login/logout. Настройки (config,
+ * clock, alarm) добавим следующим шагом.
+ */
+#include "web_api.hpp"
+
+#include <cstdio>
+#include <cstring>
+
+#include "esp_random.h"
+#include "esp_log.h"
+
+extern "C" {
+#include "ds3231.h"
+#include "cJSON.h"
+}
+
+#include "program_settings.hpp"
+#include "program_alarm.hpp"
+
+namespace {
+
+const char *TAG = "web_api";
+
+SettingsProgram *s_settings = nullptr;
+AlarmProgram    *s_alarm    = nullptr;
+
+// Пароль администратора (по умолчанию). Позже — сменяемый, из NVS.
+char s_password[32] = "admin";
+
+// Активные сессии (для дома достаточно нескольких).
+constexpr int MAX_SESSIONS = 4;
+struct Session { char token[33]; bool active; };
+Session s_sessions[MAX_SESSIONS];
+
+// Генерирует случайный hex-токен сессии (32 символа).
+void gen_token(char *out)
+{
+    static const char hex[] = "0123456789abcdef";
+    for (int i = 0; i < 32; ++i) out[i] = hex[esp_random() & 0xF];
+    out[32] = '\0';
+}
+
+// Достаёт токен из заголовка Cookie (session=...), проверяет среди активных.
+bool session_valid(httpd_req_t *req)
+{
+    char cookie[160];
+    if (httpd_req_get_hdr_value_str(req, "Cookie", cookie, sizeof cookie) != ESP_OK) return false;
+    char *p = strstr(cookie, "session=");
+    if (!p) return false;
+    p += 8;
+    char tok[33];
+    int i = 0;
+    while (*p && *p != ';' && *p != ' ' && i < 32) tok[i++] = *p++;
+    tok[i] = '\0';
+    for (int s = 0; s < MAX_SESSIONS; ++s) {
+        if (s_sessions[s].active && strcmp(s_sessions[s].token, tok) == 0) return true;
+    }
+    return false;
+}
+
+// Заводит новую сессию, возвращает её токен (живёт в статическом массиве —
+// безопасно использовать в Set-Cookie до отправки ответа).
+const char *session_create()
+{
+    int slot = -1;
+    for (int s = 0; s < MAX_SESSIONS; ++s) if (!s_sessions[s].active) { slot = s; break; }
+    if (slot < 0) slot = 0;   // все заняты — переиспользуем первый
+    gen_token(s_sessions[slot].token);
+    s_sessions[slot].active = true;
+    return s_sessions[slot].token;
+}
+
+void session_clear(httpd_req_t *req)
+{
+    char cookie[160];
+    if (httpd_req_get_hdr_value_str(req, "Cookie", cookie, sizeof cookie) != ESP_OK) return;
+    char *p = strstr(cookie, "session=");
+    if (!p) return;
+    p += 8;
+    char tok[33];
+    int i = 0;
+    while (*p && *p != ';' && *p != ' ' && i < 32) tok[i++] = *p++;
+    tok[i] = '\0';
+    for (int s = 0; s < MAX_SESSIONS; ++s) {
+        if (s_sessions[s].active && strcmp(s_sessions[s].token, tok) == 0) s_sessions[s].active = false;
+    }
+}
+
+// Ответ 401 для защищённых эндпоинтов без сессии.
+esp_err_t deny(httpd_req_t *req)
+{
+    httpd_resp_set_status(req, "401 Unauthorized");
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, "{\"error\":\"auth\"}");
+    return ESP_OK;
+}
+
+// --- Обработчики -------------------------------------------------------------
+
+// GET /api/data — публично: данные датчиков для индексной страницы.
+esp_err_t api_data(httpd_req_t *req)
+{
+    ds3231_time_t t;
+    float temp = 0.0f;
+    char resp[112];
+    if (ds3231_get_time(&t) == ESP_OK) {
+        ds3231_get_temperature(&temp);
+        snprintf(resp, sizeof resp,
+                 "{\"date\":\"%02u.%02u.%04u\",\"time\":\"%02u:%02u:%02u\",\"temp\":%.1f}",
+                 t.day, t.month, t.year, t.hours, t.minutes, t.seconds, temp);
+    } else {
+        snprintf(resp, sizeof resp, "{\"error\":\"no_rtc\"}");
+    }
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, resp);
+}
+
+// POST /api/login — {"password": "..."} → открыть сессию.
+esp_err_t api_login(httpd_req_t *req)
+{
+    char body[96];
+    int len = httpd_req_recv(req, body, sizeof body - 1);
+    if (len <= 0) { httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "empty"); return ESP_FAIL; }
+    body[len] = '\0';
+
+    bool ok = false;
+    cJSON *root = cJSON_Parse(body);
+    if (root) {
+        cJSON *pw = cJSON_GetObjectItem(root, "password");
+        if (cJSON_IsString(pw) && strcmp(pw->valuestring, s_password) == 0) ok = true;
+        cJSON_Delete(root);
+    }
+
+    httpd_resp_set_type(req, "application/json");
+    if (ok) {
+        // Буфер cookie живёт в этом обработчике до отправки (set_hdr не копирует).
+        char cookie[80];
+        snprintf(cookie, sizeof cookie, "session=%s; Path=/", session_create());
+        httpd_resp_set_hdr(req, "Set-Cookie", cookie);
+        return httpd_resp_sendstr(req, "{\"ok\":true}");
+    }
+    httpd_resp_set_status(req, "401 Unauthorized");
+    return httpd_resp_sendstr(req, "{\"ok\":false}");
+}
+
+// POST /api/logout — закрыть сессию.
+esp_err_t api_logout(httpd_req_t *req)
+{
+    session_clear(req);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, "{\"ok\":true}");
+}
+
+// GET /api/config — нужна сессия: текущие настройки для формы.
+esp_err_t api_config_get(httpd_req_t *req)
+{
+    if (!session_valid(req)) return deny(req);
+
+    cJSON *root = cJSON_CreateObject();
+    if (s_settings) s_settings->webToJson(root);
+    if (s_alarm)    s_alarm->webToJson(root);
+    char *out = cJSON_PrintUnformatted(root);
+
+    httpd_resp_set_type(req, "application/json");
+    esp_err_t r = httpd_resp_sendstr(req, out ? out : "{}");
+    cJSON_free(out);
+    cJSON_Delete(root);
+    return r;
+}
+
+// POST /api/config — нужна сессия: применить настройки.
+esp_err_t api_config_post(httpd_req_t *req)
+{
+    if (!session_valid(req)) return deny(req);
+
+    char body[256];
+    int len = httpd_req_recv(req, body, sizeof body - 1);
+    if (len <= 0) { httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "empty"); return ESP_FAIL; }
+    body[len] = '\0';
+
+    cJSON *root = cJSON_Parse(body);
+    if (root) {
+        if (s_settings) s_settings->webFromJson(root);
+        if (s_alarm)    s_alarm->webFromJson(root);
+        cJSON_Delete(root);
+    }
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, "{\"ok\":true}");
+}
+
+// POST /api/clock — нужна сессия: установить текущее время часов (DS3231).
+// Тело: {"h":..,"mi":..,"d":..,"mo":..,"y":..}
+esp_err_t api_clock_post(httpd_req_t *req)
+{
+    if (!session_valid(req)) return deny(req);
+
+    char body[160];
+    int len = httpd_req_recv(req, body, sizeof body - 1);
+    if (len <= 0) { httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "empty"); return ESP_FAIL; }
+    body[len] = '\0';
+
+    bool ok = false;
+    cJSON *root = cJSON_Parse(body);
+    if (root) {
+        ds3231_time_t t = {};
+        cJSON *h = cJSON_GetObjectItem(root, "h");
+        cJSON *mi = cJSON_GetObjectItem(root, "mi");
+        cJSON *d = cJSON_GetObjectItem(root, "d");
+        cJSON *mo = cJSON_GetObjectItem(root, "mo");
+        cJSON *y = cJSON_GetObjectItem(root, "y");
+        if (cJSON_IsNumber(h) && cJSON_IsNumber(mi) && cJSON_IsNumber(d) &&
+            cJSON_IsNumber(mo) && cJSON_IsNumber(y)) {
+            t.hours = (uint8_t)h->valuedouble;
+            t.minutes = (uint8_t)mi->valuedouble;
+            t.seconds = 0;
+            t.day = (uint8_t)d->valuedouble;
+            t.month = (uint8_t)mo->valuedouble;
+            t.year = (uint16_t)y->valuedouble;
+            t.weekday = 1;
+            ok = (ds3231_set_time(&t) == ESP_OK);
+        }
+        cJSON_Delete(root);
+    }
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, ok ? "{\"ok\":true}" : "{\"ok\":false}");
+}
+
+}  // namespace
+
+// --- Регистрация и связка ----------------------------------------------------
+
+void web_api_set_targets(SettingsProgram *settings, AlarmProgram *alarm)
+{
+    s_settings = settings;
+    s_alarm = alarm;
+}
+
+extern "C" void web_api_register(httpd_handle_t server)
+{
+    httpd_uri_t data    = { .uri = "/api/data",   .method = HTTP_GET,  .handler = api_data,        .user_ctx = nullptr };
+    httpd_uri_t login   = { .uri = "/api/login",  .method = HTTP_POST, .handler = api_login,       .user_ctx = nullptr };
+    httpd_uri_t logout  = { .uri = "/api/logout", .method = HTTP_POST, .handler = api_logout,      .user_ctx = nullptr };
+    httpd_uri_t cfg_g   = { .uri = "/api/config", .method = HTTP_GET,  .handler = api_config_get,  .user_ctx = nullptr };
+    httpd_uri_t cfg_p   = { .uri = "/api/config", .method = HTTP_POST, .handler = api_config_post, .user_ctx = nullptr };
+    httpd_uri_t clock_p = { .uri = "/api/clock",  .method = HTTP_POST, .handler = api_clock_post,  .user_ctx = nullptr };
+    httpd_register_uri_handler(server, &data);
+    httpd_register_uri_handler(server, &login);
+    httpd_register_uri_handler(server, &logout);
+    httpd_register_uri_handler(server, &cfg_g);
+    httpd_register_uri_handler(server, &cfg_p);
+    httpd_register_uri_handler(server, &clock_p);
+    ESP_LOGI(TAG, "веб-API зарегистрирован");
+}

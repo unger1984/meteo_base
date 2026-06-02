@@ -25,6 +25,7 @@
 #include "program_temp.hpp"
 #include "program_settings.hpp"
 #include "program_alarm.hpp"
+#include "web_api.hpp"
 
 // Программы создаём статически (живут всё время работы).
 static ClockProgram    s_clock;
@@ -78,6 +79,11 @@ extern "C" void app_main(void)
     g_programs.add(&s_alarm);
     g_programs.add(&s_settings); // настройки — последний экран
     s_settings.load();   // настройки из NVS + применить (после add — менеджер готов)
+
+    // Связываем веб-API с программами (обработчики уже зарегистрированы
+    // в captive_portal_start; данные/настройки берутся отсюда).
+    web_api_set_targets(&s_settings, &s_alarm);
+
     g_programs.start();
 
     // Энкодер управляет каруселью и настройкой.

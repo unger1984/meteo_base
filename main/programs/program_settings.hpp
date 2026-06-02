@@ -4,6 +4,8 @@
 #include "program.hpp"
 #include "setting.hpp"
 
+struct cJSON;  // forward (для веб-API)
+
 // Экран «Настройки»: список полей, редактируется энкодером (долгое нажатие —
 // вход в правку; поворот меняет текущее поле, короткое — к следующему, после
 // последнего — выход). Значения сохраняются в NVS. Пункт «Мелодия» виден
@@ -22,6 +24,10 @@ public:
     // Доступ к настройкам будильника (для AlarmProgram на этапе 4).
     bool alarmEnabled() const { return alarmOn_ != 0; }
     int  alarmMelody() const  { return melody_; }
+
+    // Веб-API: сериализация/применение настроек.
+    void webToJson(cJSON *root) const;
+    void webFromJson(cJSON *root);
 
 private:
     // Значения-источники правды.

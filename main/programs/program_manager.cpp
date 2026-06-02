@@ -199,6 +199,9 @@ void ProgramManager::tickTramp(void *arg)   { static_cast<ProgramManager *>(arg)
 
 void ProgramManager::start()
 {
-    xTaskCreate(renderTramp, "screens",   4096, this, 5, nullptr);
-    xTaskCreate(tickTramp,   "prog_tick", 3072, this, 4, nullptr);
+    // Отрисовку/реакцию на энкодер пиним на APP-ядро (1), чтобы Wi-Fi/HTTP
+    // (ядро 0) не отнимал у неё процессор при активном веб-трафике — иначе
+    // карусель «залипает» на пару секунд, когда открыта веб-страница.
+    xTaskCreatePinnedToCore(renderTramp, "screens", 4096, this, 6, nullptr, 1);
+    xTaskCreatePinnedToCore(tickTramp,   "prog_tick", 3072, this, 4, nullptr, 1);
 }
