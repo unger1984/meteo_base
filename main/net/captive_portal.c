@@ -5,16 +5,19 @@
  * Чтобы окно входа открывалось на телефоне как можно надёжнее, применены:
  *   - DHCP отдаёт наш IP как DNS-сервер (иначе телефон шлёт DNS мимо нас);
  *   - DHCP option 114 (RFC 8910) — прямое объявление URL портала;
- *   - DNS-перехват любых доменов на 192.168.4.1 (A-запросы), пустой ответ на AAAA;
+ *   - DNS-перехват любых доменов на текущий IP точки (s_ip), пустой ответ на AAAA;
  *   - HTTP отвечает 302-редиректом на проверки connectivity (Android/iOS/Windows);
  *   - отключена агрегация AMPDU RX (иначе Android рвёт HTTP-соединение).
  */
 #include "captive_portal.h"
 
 #include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include "esp_log.h"
 #include "esp_wifi.h"
 #include "esp_netif.h"
+#include "esp_event.h"
 #include "esp_http_server.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -25,12 +28,27 @@
 #include "ds3231.h"
 #include "web_api.hpp"
 
-#define AP_SSID     "Meteo-Setup"
+#define AP_SSID_DEFAULT "Meteo-Setup"
 #define AP_CHANNEL  1
 #define AP_MAX_CONN 4
-#define PORTAL_IP   "4.3.2.1"   // не 192.168.x: лечит captive-popup на Samsung (CDFER)
+#define STA_MAX_RETRY 5             // попыток переподключения до статуса FAILED
 
 static const char *TAG = "captive";
+
+// Текущий IP точки доступа (октеты). Дефолт 4.3.2.1 (нестандартный — воркэраунд
+// CDFER: на нём captive-popup надёжно всплывает на Android/Samsung). Переопреде-
+// ляется сохранённым в настройках значением через captive_portal_set_ip().
+static uint8_t      s_ip[4] = { 4, 3, 2, 1 };
+// Имя точки доступа. Меняется на лету через captive_portal_set_ssid().
+static char         s_ssid[33] = AP_SSID_DEFAULT;
+static esp_netif_t *s_ap_netif = NULL;
+
+// --- Состояние клиентского режима (STA) ---
+static esp_netif_t       *s_sta_netif = NULL;
+static volatile wifi_sta_status_t s_sta_status = WIFI_STA_IDLE;
+static volatile int       s_sta_retry  = 0;
+static volatile bool      s_scan_done  = false;
+static volatile bool      s_portal_on  = true;   // captive-редирект активен (только в AP)
 
 // Статика веб-портала, вшитая через EMBED_TXTFILES в CMakeLists.
 extern const char index_html_start[]    asm("_binary_index_html_start");
@@ -74,11 +92,18 @@ static esp_err_t js_get_handler(httpd_req_t *req)
 static esp_err_t captive_handler(httpd_req_t *req, httpd_err_code_t err)
 {
     (void)err;
+    // В STA-режиме captive-перехвата нет — отдаём честный 404.
+    if (!s_portal_on) {
+        httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Not found");
+        return ESP_OK;
+    }
     // Телефоны постоянно дёргают /generate_204, /favicon.ico для проверки сети —
     // редирект штатный, в info не сыплем (иначе спам), только debug.
     ESP_LOGD(TAG, "captive: %s -> 302", req->uri);
+    char loc[40];
+    snprintf(loc, sizeof loc, "http://%u.%u.%u.%u/", s_ip[0], s_ip[1], s_ip[2], s_ip[3]);
     httpd_resp_set_status(req, "302 Found");
-    httpd_resp_set_hdr(req, "Location", "http://" PORTAL_IP "/");
+    httpd_resp_set_hdr(req, "Location", loc);
     httpd_resp_set_hdr(req, "Connection", "close");
     httpd_resp_send(req, NULL, 0);
     return ESP_OK;
@@ -135,6 +160,9 @@ static void start_webserver(void)
     // Глушим warning «URI not found» от сервера — это штатные connectivity-проверки
     // телефонов (/generate_204, /favicon.ico), которые мы и так редиректим.
     esp_log_level_set("httpd_uri", ESP_LOG_ERROR);
+    // …и «error in recv : 104» (ECONNRESET) — клиент резко закрыл соединение,
+    // это нормально при captive-проверках и закрытии вкладки браузера.
+    esp_log_level_set("httpd_txrx", ESP_LOG_ERROR);
 
     httpd_handle_t server = NULL;
     if (httpd_start(&server, &config) != ESP_OK) {
@@ -162,6 +190,9 @@ static void start_webserver(void)
 // ---------------------------------------------------------------------------
 // DNS-перехват: на A-запрос отвечаем адресом портала, на прочее — пустой ответ.
 // ---------------------------------------------------------------------------
+static volatile bool s_dns_run = false;
+static int           s_dns_sock = -1;
+
 static void dns_server_task(void *arg)
 {
     (void)arg;
@@ -180,12 +211,15 @@ static void dns_server_task(void *arg)
         vTaskDelete(NULL);
         return;
     }
+    s_dns_sock = sock;
+    s_dns_run  = true;
     ESP_LOGI(TAG, "DNS-перехват запущен (порт 53)");
 
-    while (true) {
+    while (s_dns_run) {
         struct sockaddr_in client;
         socklen_t clen = sizeof(client);
         int n = recvfrom(sock, buf, sizeof(buf), 0, (struct sockaddr *)&client, &clen);
+        if (!s_dns_run) break;
         if (n < 12) continue;  // короче DNS-заголовка — пропускаем
 
         // Находим конец имени (нулевой байт) и читаем тип запроса (QTYPE).
@@ -206,13 +240,13 @@ static void dns_server_task(void *arg)
 
         if (qtype == 1) {  // A (IPv4) — отдаём адрес портала
             buf[6] = 0x00; buf[7] = 0x01;  // ANCOUNT = 1
-            static const uint8_t answer[] = {
+            const uint8_t answer[] = {
                 0xC0, 0x0C,              // ссылка на имя (offset 12)
                 0x00, 0x01,              // TYPE = A
                 0x00, 0x01,              // CLASS = IN
                 0x00, 0x00, 0x00, 0x3C,  // TTL = 60 c
                 0x00, 0x04,              // RDLENGTH = 4
-                4, 3, 2, 1               // адрес портала (PORTAL_IP)
+                s_ip[0], s_ip[1], s_ip[2], s_ip[3]   // текущий адрес портала
             };
             if (n + (int)sizeof(answer) > (int)sizeof(buf)) continue;
             memcpy(buf + n, answer, sizeof(answer));
@@ -223,41 +257,215 @@ static void dns_server_task(void *arg)
             sendto(sock, buf, n, 0, (struct sockaddr *)&client, clen);
         }
     }
+    close(sock);
+    s_dns_sock = -1;
+    vTaskDelete(NULL);
+}
+
+// Остановить DNS-перехват (закрываем сокет, чтобы разблокировать recvfrom).
+static void stop_dns(void)
+{
+    if (!s_dns_run) return;
+    s_dns_run = false;
+    if (s_dns_sock >= 0) { shutdown(s_dns_sock, SHUT_RDWR); close(s_dns_sock); }
+}
+
+// Запустить DNS-перехват, если не запущен.
+static void start_dns(void)
+{
+    if (s_dns_run) return;
+    xTaskCreate(dns_server_task, "dns", 4096, NULL, 5, NULL);
 }
 
 // ---------------------------------------------------------------------------
 // Поднятие открытой точки доступа с нужными настройками DHCP.
 // ---------------------------------------------------------------------------
-static void start_softap(void)
+// Настраивает IP/DNS/captive-URI точки доступа из текущего s_ip (DHCP должен
+// быть остановлен). Используется и при старте, и при смене IP на лету.
+static void apply_ap_ip(esp_netif_t *netif)
 {
-    esp_netif_t *ap_netif = esp_netif_create_default_wifi_ap();
+    char ipstr[16];
+    snprintf(ipstr, sizeof ipstr, "%u.%u.%u.%u", s_ip[0], s_ip[1], s_ip[2], s_ip[3]);
 
-    esp_netif_dhcps_stop(ap_netif);
-
-    // Меняем IP точки доступа на 4.3.2.1. Эмпирический воркэраунд из
-    // CDFER/Captive-Portal-ESP32: на этом IP captive-popup появляется на Samsung,
-    // тогда как на стандартном 192.168.4.1 — нет.
     esp_netif_ip_info_t ip_info = {
-        .ip      = { .addr = esp_ip4addr_aton(PORTAL_IP) },
-        .gw      = { .addr = esp_ip4addr_aton(PORTAL_IP) },
+        .ip      = { .addr = esp_ip4addr_aton(ipstr) },
+        .gw      = { .addr = esp_ip4addr_aton(ipstr) },
         .netmask = { .addr = esp_ip4addr_aton("255.255.255.0") },
     };
-    ESP_ERROR_CHECK(esp_netif_set_ip_info(ap_netif, &ip_info));
+    esp_netif_set_ip_info(netif, &ip_info);
 
     // DHCP должен выдавать наш IP как DNS — иначе телефон шлёт DNS мимо нас.
     esp_netif_dns_info_t dns = { .ip = { .type = ESP_IPADDR_TYPE_V4 } };
-    dns.ip.u_addr.ip4.addr = esp_ip4addr_aton(PORTAL_IP);
-    ESP_ERROR_CHECK(esp_netif_set_dns_info(ap_netif, ESP_NETIF_DNS_MAIN, &dns));
+    dns.ip.u_addr.ip4.addr = esp_ip4addr_aton(ipstr);
+    esp_netif_set_dns_info(netif, ESP_NETIF_DNS_MAIN, &dns);
     dhcps_offer_t offer_dns = OFFER_DNS;
-    ESP_ERROR_CHECK(esp_netif_dhcps_option(ap_netif, ESP_NETIF_OP_SET,
-                    ESP_NETIF_DOMAIN_NAME_SERVER, &offer_dns, sizeof(offer_dns)));
+    esp_netif_dhcps_option(netif, ESP_NETIF_OP_SET,
+                    ESP_NETIF_DOMAIN_NAME_SERVER, &offer_dns, sizeof(offer_dns));
 
     // DHCP option 114 (RFC 8910): прямое объявление URL портала.
-    static char captive_uri[] = "http://" PORTAL_IP "/";
-    esp_netif_dhcps_option(ap_netif, ESP_NETIF_OP_SET,
+    char captive_uri[40];
+    snprintf(captive_uri, sizeof captive_uri, "http://%s/", ipstr);
+    esp_netif_dhcps_option(netif, ESP_NETIF_OP_SET,
                     ESP_NETIF_CAPTIVEPORTAL_URI, captive_uri, strlen(captive_uri));
+}
 
-    esp_netif_dhcps_start(ap_netif);
+// ---------------------------------------------------------------------------
+// Клиентский режим (STA): события, скан, подключение.
+// ---------------------------------------------------------------------------
+static void wifi_event_handler(void *arg, esp_event_base_t base,
+                               int32_t id, void *data)
+{
+    (void)arg; (void)data;
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
+        if (s_sta_status == WIFI_STA_CONNECTING) esp_wifi_connect();
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        if (s_sta_status == WIFI_STA_CONNECTED) {
+            // Потеряли установленное соединение — пробуем переподключиться.
+            s_sta_status = WIFI_STA_CONNECTING;
+            s_sta_retry  = 0;
+            esp_wifi_connect();
+        } else if (s_sta_status == WIFI_STA_CONNECTING && s_sta_retry < STA_MAX_RETRY) {
+            s_sta_retry++;
+            esp_wifi_connect();
+        } else if (s_sta_status == WIFI_STA_CONNECTING) {
+            s_sta_status = WIFI_STA_FAILED;
+            ESP_LOGW(TAG, "STA: не удалось подключиться");
+        }
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
+        s_scan_done = true;
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        s_sta_retry  = 0;
+        s_sta_status = WIFI_STA_CONNECTED;
+        ip_event_got_ip_t *e = (ip_event_got_ip_t *)data;
+        ESP_LOGI(TAG, "STA: получен IP " IPSTR, IP2STR(&e->ip_info.ip));
+    }
+}
+
+// Прописывает статический IP/маску/шлюз/DNS на STA-интерфейс (DHCP-клиент off).
+static void apply_sta_static_ip(esp_netif_t *netif, const wifi_sta_ipcfg_t *c)
+{
+    char s[16];
+    esp_netif_dhcpc_stop(netif);
+
+    esp_netif_ip_info_t ip = { 0 };
+    snprintf(s, sizeof s, "%u.%u.%u.%u", c->ip[0],   c->ip[1],   c->ip[2],   c->ip[3]);   ip.ip.addr      = esp_ip4addr_aton(s);
+    snprintf(s, sizeof s, "%u.%u.%u.%u", c->mask[0], c->mask[1], c->mask[2], c->mask[3]); ip.netmask.addr = esp_ip4addr_aton(s);
+    snprintf(s, sizeof s, "%u.%u.%u.%u", c->gw[0],   c->gw[1],   c->gw[2],   c->gw[3]);   ip.gw.addr      = esp_ip4addr_aton(s);
+    esp_netif_set_ip_info(netif, &ip);
+
+    esp_netif_dns_info_t dns = { .ip = { .type = ESP_IPADDR_TYPE_V4 } };
+    snprintf(s, sizeof s, "%u.%u.%u.%u", c->dns1[0], c->dns1[1], c->dns1[2], c->dns1[3]);
+    dns.ip.u_addr.ip4.addr = esp_ip4addr_aton(s);
+    esp_netif_set_dns_info(netif, ESP_NETIF_DNS_MAIN, &dns);
+    snprintf(s, sizeof s, "%u.%u.%u.%u", c->dns2[0], c->dns2[1], c->dns2[2], c->dns2[3]);
+    dns.ip.u_addr.ip4.addr = esp_ip4addr_aton(s);
+    esp_netif_set_dns_info(netif, ESP_NETIF_DNS_BACKUP, &dns);
+}
+
+static void ensure_sta_netif(void)
+{
+    if (!s_sta_netif) s_sta_netif = esp_netif_create_default_wifi_sta();
+}
+
+void wifi_portal_scan_start(void)
+{
+    ensure_sta_netif();
+    // Скан требует включённого STA — поднимаем APSTA, не роняя точку доступа.
+    esp_wifi_set_mode(WIFI_MODE_APSTA);
+    s_scan_done = false;
+    wifi_scan_config_t sc = { 0 };   // активный скан всех каналов
+    if (esp_wifi_scan_start(&sc, false) != ESP_OK) {
+        s_scan_done = true;          // не запустился — считаем «готово», пустой список
+        ESP_LOGW(TAG, "scan_start не запустился");
+    }
+}
+
+bool wifi_portal_scan_done(void) { return s_scan_done; }
+
+int wifi_portal_scan_get(wifi_ap_t *out, int max)
+{
+    uint16_t num = 0;
+    esp_wifi_scan_get_ap_num(&num);
+    if (num == 0 || max <= 0) return 0;
+    if (num > max) num = max;
+
+    wifi_ap_record_t *recs = calloc(num, sizeof(wifi_ap_record_t));
+    if (!recs) return 0;
+    uint16_t got = num;
+    esp_wifi_scan_get_ap_records(&got, recs);
+    for (int i = 0; i < got; ++i) {
+        strncpy(out[i].ssid, (char *)recs[i].ssid, sizeof out[i].ssid - 1);
+        out[i].ssid[sizeof out[i].ssid - 1] = '\0';
+        out[i].rssi    = recs[i].rssi;
+        out[i].secured = recs[i].authmode != WIFI_AUTH_OPEN;
+    }
+    free(recs);
+    return got;
+}
+
+void wifi_portal_sta_connect(const char *ssid, const char *pass,
+                             const wifi_sta_ipcfg_t *ipcfg)
+{
+    if (!ssid || !ssid[0]) return;
+    ensure_sta_netif();
+
+    if (ipcfg && !ipcfg->use_dhcp) apply_sta_static_ip(s_sta_netif, ipcfg);
+    else                           esp_netif_dhcpc_start(s_sta_netif);  // вернуть DHCP (no-op если уже)
+
+    wifi_config_t sta = { 0 };
+    strncpy((char *)sta.sta.ssid,     ssid,            sizeof sta.sta.ssid - 1);
+    strncpy((char *)sta.sta.password, pass ? pass : "", sizeof sta.sta.password - 1);
+
+    // На время попытки сохраняем AP (APSTA) — не теряем доступ при ошибке.
+    esp_wifi_set_mode(WIFI_MODE_APSTA);
+    esp_wifi_set_config(WIFI_IF_STA, &sta);
+    s_sta_retry  = 0;
+    s_sta_status = WIFI_STA_CONNECTING;
+    esp_wifi_connect();
+    ESP_LOGI(TAG, "STA: подключаюсь к '%s'", ssid);
+}
+
+wifi_sta_status_t wifi_portal_sta_status(void) { return s_sta_status; }
+
+bool wifi_portal_sta_ip(uint8_t out[4])
+{
+    if (!s_sta_netif || s_sta_status != WIFI_STA_CONNECTED) return false;
+    esp_netif_ip_info_t ip;
+    if (esp_netif_get_ip_info(s_sta_netif, &ip) != ESP_OK || ip.ip.addr == 0) return false;
+    out[0] = esp_ip4_addr1_16(&ip.ip); out[1] = esp_ip4_addr2_16(&ip.ip);
+    out[2] = esp_ip4_addr3_16(&ip.ip); out[3] = esp_ip4_addr4_16(&ip.ip);
+    return true;
+}
+
+void wifi_portal_finalize_sta(void)
+{
+    // Подключение подтверждено — гасим AP и портал, остаёмся чистым STA.
+    stop_dns();
+    s_portal_on = false;
+    esp_wifi_set_mode(WIFI_MODE_STA);
+    ESP_LOGI(TAG, "Переход в чистый STA, точка доступа выключена");
+}
+
+void wifi_portal_to_ap(void)
+{
+    s_sta_status = WIFI_STA_IDLE;
+    s_portal_on  = true;
+    esp_wifi_set_mode(WIFI_MODE_AP);
+    start_dns();   // перехват мог быть остановлен при переходе в STA
+    ESP_LOGI(TAG, "Возврат в режим точки доступа");
+}
+
+static void start_softap(void)
+{
+    s_ap_netif = esp_netif_create_default_wifi_ap();
+
+    esp_netif_dhcps_stop(s_ap_netif);
+
+    // IP точки доступа из s_ip (по умолчанию 4.3.2.1; переопределяется
+    // сохранённым в настройках значением через captive_portal_set_ip()).
+    apply_ap_ip(s_ap_netif);
+
+    esp_netif_dhcps_start(s_ap_netif);
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     cfg.ampdu_rx_enable = false;  // воркэраунд: без агрегации Android не рвёт HTTP
@@ -265,23 +473,64 @@ static void start_softap(void)
 
     wifi_config_t ap_cfg = {
         .ap = {
-            .ssid = AP_SSID,
-            .ssid_len = strlen(AP_SSID),
             .channel = AP_CHANNEL,
             .max_connection = AP_MAX_CONN,
             .authmode = WIFI_AUTH_OPEN,
         },
     };
+    strncpy((char *)ap_cfg.ap.ssid, s_ssid, sizeof ap_cfg.ap.ssid);
+    ap_cfg.ap.ssid_len = strlen(s_ssid);
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_cfg));
     ESP_ERROR_CHECK(esp_wifi_start());
 
-    ESP_LOGI(TAG, "Точка доступа '%s' поднята, портал на http://%s/", AP_SSID, PORTAL_IP);
+    ESP_LOGI(TAG, "Точка доступа '%s' поднята, портал на http://%u.%u.%u.%u/",
+             s_ssid, s_ip[0], s_ip[1], s_ip[2], s_ip[3]);
+}
+
+void captive_portal_set_ip(uint8_t a, uint8_t b, uint8_t c, uint8_t d)
+{
+    s_ip[0] = a; s_ip[1] = b; s_ip[2] = c; s_ip[3] = d;
+    if (!s_ap_netif) return;   // AP ещё не поднят — применится при старте
+
+    // Переподнимаем DHCP с новым IP. Клиенты переподключатся и получат новый адрес.
+    esp_netif_dhcps_stop(s_ap_netif);
+    apply_ap_ip(s_ap_netif);
+    esp_netif_dhcps_start(s_ap_netif);
+    ESP_LOGI(TAG, "IP точки доступа изменён на %u.%u.%u.%u", a, b, c, d);
+}
+
+void captive_portal_set_ssid(const char *ssid)
+{
+    if (!ssid || !ssid[0]) return;   // пустое имя игнорируем
+    strncpy(s_ssid, ssid, sizeof s_ssid - 1);
+    s_ssid[sizeof s_ssid - 1] = '\0';
+    if (!s_ap_netif) return;         // AP ещё не поднят — применится при старте
+
+    // Переписываем конфиг AP с новым именем; точка переобъявит beacon, клиенты
+    // переподключатся к новому SSID.
+    wifi_config_t ap_cfg = {
+        .ap = {
+            .channel = AP_CHANNEL,
+            .max_connection = AP_MAX_CONN,
+            .authmode = WIFI_AUTH_OPEN,
+        },
+    };
+    strncpy((char *)ap_cfg.ap.ssid, s_ssid, sizeof ap_cfg.ap.ssid);
+    ap_cfg.ap.ssid_len = strlen(s_ssid);
+    esp_wifi_set_config(WIFI_IF_AP, &ap_cfg);
+    ESP_LOGI(TAG, "SSID точки доступа изменён на '%s'", s_ssid);
 }
 
 void captive_portal_start(void)
 {
+    // Обработчик событий Wi-Fi/IP — нужен для клиентского режима (STA).
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(
+        WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event_handler, NULL, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(
+        IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event_handler, NULL, NULL));
+
     start_softap();
     start_webserver();
-    xTaskCreate(dns_server_task, "dns", 4096, NULL, 5, NULL);
+    start_dns();
 }

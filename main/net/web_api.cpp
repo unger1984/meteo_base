@@ -19,6 +19,7 @@
 extern "C" {
 #include "ds3231.h"
 #include "cJSON.h"
+#include "captive_portal.h"   // wifi_portal_scan_* / wifi_ap_t
 }
 
 #include "program_settings.hpp"
@@ -232,6 +233,79 @@ esp_err_t api_clock_post(httpd_req_t *req)
     return httpd_resp_sendstr(req, ok ? "{\"ok\":true}" : "{\"ok\":false}");
 }
 
+// GET /api/wifi — нужна сессия: текущее состояние Wi-Fi для формы.
+esp_err_t api_wifi_get(httpd_req_t *req)
+{
+    if (!session_valid(req)) return deny(req);
+    cJSON *root = cJSON_CreateObject();
+    if (s_settings) s_settings->wifiWebToJson(root);
+    char *out = cJSON_PrintUnformatted(root);
+    httpd_resp_set_type(req, "application/json");
+    esp_err_t r = httpd_resp_sendstr(req, out ? out : "{}");
+    cJSON_free(out);
+    cJSON_Delete(root);
+    return r;
+}
+
+// POST /api/wifi — нужна сессия: применить настройки Wi-Fi.
+esp_err_t api_wifi_post(httpd_req_t *req)
+{
+    if (!session_valid(req)) return deny(req);
+    char body[512];
+    int len = httpd_req_recv(req, body, sizeof body - 1);
+    if (len <= 0) { httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "empty"); return ESP_FAIL; }
+    body[len] = '\0';
+    cJSON *root = cJSON_Parse(body);
+    if (root) {
+        if (s_settings) s_settings->wifiWebApply(root);
+        cJSON_Delete(root);
+    }
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, "{\"ok\":true}");
+}
+
+// Флаг запущенного из веба скана (чтобы GET не «висел» до первого POST).
+bool s_web_scanning = false;
+
+// POST /api/wifi/scan — запустить скан сетей.
+esp_err_t api_wifi_scan_post(httpd_req_t *req)
+{
+    if (!session_valid(req)) return deny(req);
+    wifi_portal_scan_start();
+    s_web_scanning = true;
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, "{\"scanning\":true}");
+}
+
+// GET /api/wifi/scan — статус/результаты скана.
+esp_err_t api_wifi_scan_get(httpd_req_t *req)
+{
+    if (!session_valid(req)) return deny(req);
+    cJSON *root = cJSON_CreateObject();
+    if (s_web_scanning && wifi_portal_scan_done()) {
+        wifi_ap_t aps[20];
+        int n = wifi_portal_scan_get(aps, 20);
+        s_web_scanning = false;
+        cJSON_AddBoolToObject(root, "scanning", false);
+        cJSON *arr = cJSON_AddArrayToObject(root, "aps");
+        for (int i = 0; i < n; ++i) {
+            cJSON *o = cJSON_CreateObject();
+            cJSON_AddStringToObject(o, "ssid", aps[i].ssid);
+            cJSON_AddNumberToObject(o, "rssi", aps[i].rssi);
+            cJSON_AddBoolToObject(o, "secured", aps[i].secured);
+            cJSON_AddItemToArray(arr, o);
+        }
+    } else {
+        cJSON_AddBoolToObject(root, "scanning", s_web_scanning);
+    }
+    char *out = cJSON_PrintUnformatted(root);
+    httpd_resp_set_type(req, "application/json");
+    esp_err_t r = httpd_resp_sendstr(req, out ? out : "{}");
+    cJSON_free(out);
+    cJSON_Delete(root);
+    return r;
+}
+
 }  // namespace
 
 // --- Регистрация и связка ----------------------------------------------------
@@ -250,11 +324,19 @@ extern "C" void web_api_register(httpd_handle_t server)
     httpd_uri_t cfg_g   = { .uri = "/api/config", .method = HTTP_GET,  .handler = api_config_get,  .user_ctx = nullptr };
     httpd_uri_t cfg_p   = { .uri = "/api/config", .method = HTTP_POST, .handler = api_config_post, .user_ctx = nullptr };
     httpd_uri_t clock_p = { .uri = "/api/clock",  .method = HTTP_POST, .handler = api_clock_post,  .user_ctx = nullptr };
+    httpd_uri_t wifi_g  = { .uri = "/api/wifi",      .method = HTTP_GET,  .handler = api_wifi_get,       .user_ctx = nullptr };
+    httpd_uri_t wifi_p  = { .uri = "/api/wifi",      .method = HTTP_POST, .handler = api_wifi_post,      .user_ctx = nullptr };
+    httpd_uri_t scan_g  = { .uri = "/api/wifi/scan", .method = HTTP_GET,  .handler = api_wifi_scan_get,  .user_ctx = nullptr };
+    httpd_uri_t scan_p  = { .uri = "/api/wifi/scan", .method = HTTP_POST, .handler = api_wifi_scan_post, .user_ctx = nullptr };
     httpd_register_uri_handler(server, &data);
     httpd_register_uri_handler(server, &login);
     httpd_register_uri_handler(server, &logout);
     httpd_register_uri_handler(server, &cfg_g);
     httpd_register_uri_handler(server, &cfg_p);
     httpd_register_uri_handler(server, &clock_p);
+    httpd_register_uri_handler(server, &wifi_g);
+    httpd_register_uri_handler(server, &wifi_p);
+    httpd_register_uri_handler(server, &scan_g);
+    httpd_register_uri_handler(server, &scan_p);
     ESP_LOGI(TAG, "веб-API зарегистрирован");
 }

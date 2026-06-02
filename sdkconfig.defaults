@@ -1,0 +1,5 @@
+# Дефолты проекта (применяются при регенерации sdkconfig).
+# Размер флеша платы — 4 МБ (CH340/ESP32 DevKit). Без этого загрузчик
+# использует 2 МБ из заголовка образа и сыплет warning про несовпадение.
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="4MB"

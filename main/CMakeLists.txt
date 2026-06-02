@@ -20,6 +20,8 @@ idf_component_register(
         "programs/program_alarm.cpp"
         "programs/program_manager.cpp"
         "programs/settings_nvs.cpp"
+        "programs/text_editor.cpp"
+        "programs/wifi_screen.cpp"
         "net/captive_portal.c"
         "net/web_api.cpp"
     INCLUDE_DIRS "." "bus" "drivers" "display" "programs" "net"

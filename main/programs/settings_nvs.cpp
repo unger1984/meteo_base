@@ -18,6 +18,7 @@ void settings_nvs_load(const char *ns, Setting *list, int count)
         return;
     }
     for (int i = 0; i < count; ++i) {
+        if (!list[i].value) continue;   // пункты-переходы (Action) без значения
         int32_t v;
         if (nvs_get_i32(h, list[i].key, &v) == ESP_OK) {
             *list[i].value = (int)v;
@@ -35,6 +36,7 @@ void settings_nvs_save(const char *ns, const Setting *list, int count)
         return;
     }
     for (int i = 0; i < count; ++i) {
+        if (!list[i].value) continue;   // пункты-переходы (Action) без значения
         nvs_set_i32(h, list[i].key, *list[i].value);
     }
     nvs_commit(h);
