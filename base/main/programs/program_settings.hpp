@@ -16,6 +16,7 @@ public:
     const char *name() const override { return "settings"; }
     void draw(u8g2_t *u8g2, int xOff) override;
     bool handleInput(InputEvent ev) override;
+    void tick() override { wifi_.tick(); }   // фоновый поллинг STA-подключения
     bool isBusy() const override { return mode_ != EditMode::None || wifiOpen_; }
     bool inAutocycle() const override { return false; }  // не мелькать в автопрокрутке
 

@@ -19,12 +19,12 @@
 extern "C" {
 #include "ds3231.h"
 #include "cJSON.h"
-#include "captive_portal.h"   // captive_portal_set_ip / set_ssid (через настройки)
+#include "captive_portal.h"   // wifi_portal_scan_* / wifi_ap_t
 }
 
 #include "program_settings.hpp"
 #include "program_alarm.hpp"
-#include "node_registry.hpp"
+#include "node_registry.hpp"   // список нод ESP-NOW для /api/nodes
 
 namespace {
 
@@ -122,35 +122,6 @@ esp_err_t api_data(httpd_req_t *req)
     }
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_sendstr(req, resp);
-}
-
-// GET /api/nodes — публично: список нод ESP-NOW с последними данными и временем.
-esp_err_t api_nodes(httpd_req_t *req)
-{
-    cJSON *arr = cJSON_CreateArray();
-    int n = node_registry::count();
-    for (int i = 0; i < n; ++i) {
-        NodeEntry e;
-        if (!node_registry::get(i, e)) continue;
-        cJSON *o = cJSON_CreateObject();
-        char mac[18];
-        snprintf(mac, sizeof mac, "%02X:%02X:%02X:%02X:%02X:%02X",
-                 e.mac[0], e.mac[1], e.mac[2], e.mac[3], e.mac[4], e.mac[5]);
-        cJSON_AddStringToObject(o, "mac", mac);
-        if (e.has_data) {
-            cJSON_AddNumberToObject(o, "temp", e.temp);
-            cJSON_AddNumberToObject(o, "hum", e.hum);
-            cJSON_AddNumberToObject(o, "pressure", e.pressure);
-            cJSON_AddStringToObject(o, "time", e.last_time);
-        }
-        cJSON_AddItemToArray(arr, o);
-    }
-    char *out = cJSON_PrintUnformatted(arr);
-    httpd_resp_set_type(req, "application/json");
-    esp_err_t r = httpd_resp_sendstr(req, out ? out : "[]");
-    cJSON_free(out);
-    cJSON_Delete(arr);
-    return r;
 }
 
 // POST /api/login — {"password": "..."} → открыть сессию.
@@ -294,7 +265,131 @@ esp_err_t api_wifi_post(httpd_req_t *req)
     return httpd_resp_sendstr(req, "{\"ok\":true}");
 }
 
+// Флаг запущенного из веба скана (чтобы GET не «висел» до первого POST).
+bool s_web_scanning = false;
+
+// POST /api/wifi/scan — запустить скан сетей.
+esp_err_t api_wifi_scan_post(httpd_req_t *req)
+{
+    if (!session_valid(req)) return deny(req);
+    wifi_portal_scan_start();
+    s_web_scanning = true;
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, "{\"scanning\":true}");
+}
+
+// GET /api/wifi/scan — статус/результаты скана.
+esp_err_t api_wifi_scan_get(httpd_req_t *req)
+{
+    if (!session_valid(req)) return deny(req);
+    cJSON *root = cJSON_CreateObject();
+    if (s_web_scanning && wifi_portal_scan_done()) {
+        wifi_ap_t aps[20];
+        int n = wifi_portal_scan_get(aps, 20);
+        s_web_scanning = false;
+        cJSON_AddBoolToObject(root, "scanning", false);
+        cJSON *arr = cJSON_AddArrayToObject(root, "aps");
+        for (int i = 0; i < n; ++i) {
+            cJSON *o = cJSON_CreateObject();
+            cJSON_AddStringToObject(o, "ssid", aps[i].ssid);
+            cJSON_AddNumberToObject(o, "rssi", aps[i].rssi);
+            cJSON_AddBoolToObject(o, "secured", aps[i].secured);
+            cJSON_AddItemToArray(arr, o);
+        }
+    } else {
+        cJSON_AddBoolToObject(root, "scanning", s_web_scanning);
+    }
+    char *out = cJSON_PrintUnformatted(root);
+    httpd_resp_set_type(req, "application/json");
+    esp_err_t r = httpd_resp_sendstr(req, out ? out : "{}");
+    cJSON_free(out);
+    cJSON_Delete(root);
+    return r;
+}
+
 }  // namespace
+
+// GET /api/nodes — публично: список нод ESP-NOW с последними данными и временем.
+static esp_err_t api_nodes(httpd_req_t *req)
+{
+    cJSON *arr = cJSON_CreateArray();
+    int n = node_registry::count();
+    for (int i = 0; i < n; ++i) {
+        NodeEntry e;
+        if (!node_registry::get(i, e)) continue;
+        cJSON *o = cJSON_CreateObject();
+        char mac[18];
+        snprintf(mac, sizeof mac, "%02X:%02X:%02X:%02X:%02X:%02X",
+                 e.mac[0], e.mac[1], e.mac[2], e.mac[3], e.mac[4], e.mac[5]);
+        cJSON_AddStringToObject(o, "mac", mac);
+        cJSON_AddStringToObject(o, "name", e.name);
+        if (e.has_data) {
+            cJSON_AddNumberToObject(o, "temp", e.temp);
+            cJSON_AddNumberToObject(o, "hum", e.hum);
+            cJSON_AddNumberToObject(o, "pressure", e.pressure);
+            cJSON_AddStringToObject(o, "time", e.last_time);
+        }
+        cJSON_AddItemToArray(arr, o);
+    }
+    char *out = cJSON_PrintUnformatted(arr);
+    httpd_resp_set_type(req, "application/json");
+    esp_err_t r = httpd_resp_sendstr(req, out ? out : "[]");
+    cJSON_free(out);
+    cJSON_Delete(arr);
+    return r;
+}
+
+// Разобрать MAC "AA:BB:CC:DD:EE:FF" в 6 байт.
+static bool parse_mac(const char *s, uint8_t mac[6])
+{
+    return s && sscanf(s, "%2hhx:%2hhx:%2hhx:%2hhx:%2hhx:%2hhx",
+                       &mac[0], &mac[1], &mac[2], &mac[3], &mac[4], &mac[5]) == 6;
+}
+
+// POST /api/nodes/rename {"mac":"..","name":".."} — переименовать ноду (под сессией).
+static esp_err_t api_nodes_rename(httpd_req_t *req)
+{
+    if (!session_valid(req)) return deny(req);
+    char body[160];
+    int len = httpd_req_recv(req, body, sizeof body - 1);
+    if (len <= 0) { httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "empty"); return ESP_FAIL; }
+    body[len] = '\0';
+
+    bool ok = false;
+    cJSON *root = cJSON_Parse(body);
+    if (root) {
+        const cJSON *jm = cJSON_GetObjectItem(root, "mac");
+        const cJSON *jn = cJSON_GetObjectItem(root, "name");
+        uint8_t mac[6];
+        if (cJSON_IsString(jm) && parse_mac(jm->valuestring, mac)) {
+            ok = node_registry::set_name(mac, cJSON_IsString(jn) ? jn->valuestring : "");
+        }
+        cJSON_Delete(root);
+    }
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, ok ? "{\"ok\":true}" : "{\"ok\":false}");
+}
+
+// POST /api/nodes/delete {"mac":".."} — убрать ноду из реестра (под сессией).
+static esp_err_t api_nodes_delete(httpd_req_t *req)
+{
+    if (!session_valid(req)) return deny(req);
+    char body[96];
+    int len = httpd_req_recv(req, body, sizeof body - 1);
+    if (len <= 0) { httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "empty"); return ESP_FAIL; }
+    body[len] = '\0';
+
+    bool ok = false;
+    cJSON *root = cJSON_Parse(body);
+    if (root) {
+        const cJSON *jm = cJSON_GetObjectItem(root, "mac");
+        uint8_t mac[6];
+        if (cJSON_IsString(jm) && parse_mac(jm->valuestring, mac)) ok = node_registry::remove(mac);
+        cJSON_Delete(root);
+    }
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, ok ? "{\"ok\":true}" : "{\"ok\":false}");
+}
 
 // --- Регистрация и связка ----------------------------------------------------
 
@@ -307,7 +402,6 @@ void web_api_set_targets(SettingsProgram *settings, AlarmProgram *alarm)
 extern "C" void web_api_register(httpd_handle_t server)
 {
     httpd_uri_t data    = { .uri = "/api/data",   .method = HTTP_GET,  .handler = api_data,        .user_ctx = nullptr };
-    httpd_uri_t nodes   = { .uri = "/api/nodes",  .method = HTTP_GET,  .handler = api_nodes,       .user_ctx = nullptr };
     httpd_uri_t login   = { .uri = "/api/login",  .method = HTTP_POST, .handler = api_login,       .user_ctx = nullptr };
     httpd_uri_t logout  = { .uri = "/api/logout", .method = HTTP_POST, .handler = api_logout,      .user_ctx = nullptr };
     httpd_uri_t cfg_g   = { .uri = "/api/config", .method = HTTP_GET,  .handler = api_config_get,  .user_ctx = nullptr };
@@ -315,8 +409,12 @@ extern "C" void web_api_register(httpd_handle_t server)
     httpd_uri_t clock_p = { .uri = "/api/clock",  .method = HTTP_POST, .handler = api_clock_post,  .user_ctx = nullptr };
     httpd_uri_t wifi_g  = { .uri = "/api/wifi",      .method = HTTP_GET,  .handler = api_wifi_get,       .user_ctx = nullptr };
     httpd_uri_t wifi_p  = { .uri = "/api/wifi",      .method = HTTP_POST, .handler = api_wifi_post,      .user_ctx = nullptr };
+    httpd_uri_t scan_g  = { .uri = "/api/wifi/scan", .method = HTTP_GET,  .handler = api_wifi_scan_get,  .user_ctx = nullptr };
+    httpd_uri_t scan_p  = { .uri = "/api/wifi/scan", .method = HTTP_POST, .handler = api_wifi_scan_post, .user_ctx = nullptr };
+    httpd_uri_t nodes   = { .uri = "/api/nodes",        .method = HTTP_GET,  .handler = api_nodes,        .user_ctx = nullptr };
+    httpd_uri_t nrename = { .uri = "/api/nodes/rename", .method = HTTP_POST, .handler = api_nodes_rename, .user_ctx = nullptr };
+    httpd_uri_t ndelete = { .uri = "/api/nodes/delete", .method = HTTP_POST, .handler = api_nodes_delete, .user_ctx = nullptr };
     httpd_register_uri_handler(server, &data);
-    httpd_register_uri_handler(server, &nodes);
     httpd_register_uri_handler(server, &login);
     httpd_register_uri_handler(server, &logout);
     httpd_register_uri_handler(server, &cfg_g);
@@ -324,5 +422,10 @@ extern "C" void web_api_register(httpd_handle_t server)
     httpd_register_uri_handler(server, &clock_p);
     httpd_register_uri_handler(server, &wifi_g);
     httpd_register_uri_handler(server, &wifi_p);
+    httpd_register_uri_handler(server, &scan_g);
+    httpd_register_uri_handler(server, &scan_p);
+    httpd_register_uri_handler(server, &nodes);
+    httpd_register_uri_handler(server, &nrename);
+    httpd_register_uri_handler(server, &ndelete);
     ESP_LOGI(TAG, "веб-API зарегистрирован");
 }

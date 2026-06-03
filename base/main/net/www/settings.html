@@ -16,46 +16,104 @@
     <p id="loginErr" class="err"></p>
   </div>
 
-  <!-- Форма настроек (после входа) -->
-  <div id="form" class="card" style="display:none">
-    <div class="row"><span>Яркость, %</span><input type="number" id="bright" min="10" max="100"></div>
-    <div class="row"><span>Автопрокрутка, с</span><input type="number" id="auto" min="2" max="30"></div>
-    <div class="row"><span>Будильник</span><input type="checkbox" id="alarm"></div>
-    <div id="alarmBox">
-      <div class="row"><span>Время будильника</span>
-        <span><input type="number" id="ah" min="0" max="23"> : <input type="number" id="am" min="0" max="59"></span>
-      </div>
-      <div class="row"><span>Мелодия</span>
-        <select id="melody">
-          <option value="1">Тетрис</option>
-          <option value="2">Катюша</option>
-        </select>
+  <!-- Панель с вкладками (после входа) -->
+  <div id="panel" style="display:none">
+    <div class="tabs">
+      <button class="tab-btn active" id="tb-general">Общие</button>
+      <button class="tab-btn" id="tb-wifi">Wi-Fi</button>
+      <button class="tab-btn" id="tb-nodes">Ноды</button>
+    </div>
+
+    <!-- Вкладка: общие настройки -->
+    <div id="tab-general" class="tab active">
+      <div class="card">
+        <div class="row"><span>Яркость, %</span><input type="number" id="bright" min="10" max="100"></div>
+        <div class="row"><span>Автопрокрутка, с</span><input type="number" id="auto" min="2" max="30"></div>
+        <div class="row"><span>Будильник</span><input type="checkbox" id="alarm"></div>
+        <div id="alarmBox">
+          <div class="row"><span>Время будильника</span>
+            <span><input type="number" id="ah" min="0" max="23"> : <input type="number" id="am" min="0" max="59"></span>
+          </div>
+          <div class="row"><span>Мелодия</span>
+            <select id="melody">
+              <option value="1">Тетрис</option>
+              <option value="2">Катюша</option>
+            </select>
+          </div>
+        </div>
+        <button class="btn" id="btnSave">Сохранить</button>
+        <button class="btn2" id="btnClock">Синхронизировать время с этим устройством</button>
+        <p id="msg" class="ok"></p>
+        <button class="btn2" id="btnLogout">Выйти</button>
       </div>
     </div>
-    <button class="btn" id="btnSave">Сохранить</button>
-    <button class="btn2" id="btnClock">Синхронизировать время с этим устройством</button>
-    <p id="msg" class="ok"></p>
-    <button class="btn2" id="btnLogout">Выйти</button>
-  </div>
 
-  <!-- Настройки точки доступа (после входа) -->
-  <div id="wifi" class="card" style="display:none">
-    <h2 style="margin:0 0 8px">📶 Точка доступа</h2>
-    <div class="row"><span>Имя сети</span><input id="apssid" maxlength="32"></div>
-    <div class="row"><span>IP</span><input id="apip"></div>
-    <button class="btn" id="btnWifiSave">Сохранить</button>
-    <p id="wmsg" class="ok"></p>
-    <p class="err" style="font-size:.85em">⚠️ Смена имени/IP точки разорвёт это соединение — переподключитесь к новой сети.</p>
+    <!-- Вкладка: Wi-Fi -->
+    <div id="tab-wifi" class="tab">
+      <div class="card">
+        <div class="row"><span>Режим</span>
+          <select id="wmode"><option value="0">Точка доступа</option><option value="1">Клиент</option></select>
+        </div>
+
+        <div id="apBox">
+          <div class="row"><span>Имя сети</span><input id="apssid" maxlength="32"></div>
+          <div class="row"><span>IP</span><input id="apip"></div>
+        </div>
+
+        <div id="staBox">
+          <div class="row"><span>Найти сеть</span>
+            <span><select id="staselect"><option value="">—</option></select>
+            <button class="btn2 sbtn" id="btnScan">Поиск</button></span>
+          </div>
+          <div class="row"><span>Сеть (SSID)</span><input id="stassid" maxlength="32"></div>
+          <div class="row"><span>Пароль</span><input type="password" id="stapass" placeholder="(не менять)"></div>
+          <div class="row"><span>IP-адрес</span>
+            <select id="stadhcp"><option value="0">DHCP (авто)</option><option value="1">Вручную</option></select>
+          </div>
+          <div id="staManualBox">
+            <div class="row"><span>IP</span><input id="sip"></div>
+            <div class="row"><span>Маска</span><input id="smask"></div>
+            <div class="row"><span>Шлюз</span><input id="sgw"></div>
+            <div class="row"><span>DNS 1</span><input id="sdns1"></div>
+            <div class="row"><span>DNS 2</span><input id="sdns2"></div>
+          </div>
+          <p id="staStatus"></p>
+        </div>
+
+        <button class="btn" id="btnWifiSave">Сохранить Wi-Fi</button>
+        <p id="wmsg" class="ok"></p>
+        <p class="err" style="font-size:.85em">⚠️ Смена настроек Wi-Fi может разорвать это соединение — возможно, придётся переподключиться.</p>
+      </div>
+    </div>
+
+    <!-- Вкладка: ноды -->
+    <div id="tab-nodes" class="tab">
+      <div id="nodeList"></div>
+      <p id="nmsg" class="ok"></p>
+    </div>
   </div>
 
   <a class="btn2" href="/">← К данным</a>
 
   <script>
     const $ = id => document.getElementById(id);
+    const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     const show = id => { $('login').style.display = id === 'login' ? 'block' : 'none';
-                         $('form').style.display  = id === 'form'  ? 'block' : 'none';
-                         $('wifi').style.display  = id === 'form'  ? 'block' : 'none'; };
+                         $('panel').style.display = id === 'form'  ? 'block' : 'none'; };
     const toggleAlarm = () => { $('alarmBox').style.display = $('alarm').checked ? 'block' : 'none'; };
+
+    // Переключение вкладок (ленивая подгрузка Wi-Fi/нод).
+    function tab(name) {
+      ['general', 'wifi', 'nodes'].forEach(t => {
+        $('tab-' + t).classList.toggle('active', t === name);
+        $('tb-'  + t).classList.toggle('active', t === name);
+      });
+      if (name === 'wifi')  loadWifi();
+      if (name === 'nodes') loadNodes();
+    }
+    $('tb-general').onclick = () => tab('general');
+    $('tb-wifi').onclick    = () => tab('wifi');
+    $('tb-nodes').onclick   = () => tab('nodes');
 
     async function load() {
       const r = await fetch('/api/config');
@@ -66,18 +124,92 @@
       $('ah').value = j.alarm_h; $('am').value = j.alarm_m; $('melody').value = j.melody;
       toggleAlarm();
       show('form');
-      loadWifi();
+      tab('general');
     }
 
-    // --- Точка доступа (только имя + IP; клиентский режим убран, см. docs) ---
+    // --- Ноды ---
+    async function loadNodes() {
+      let list = [];
+      try { list = await (await fetch('/api/nodes')).json(); } catch (e) {}
+      const box = $('nodeList');
+      if (!Array.isArray(list) || list.length === 0) { box.innerHTML = '<p class="muted">нет нод</p>'; return; }
+      box.innerHTML = list.map(n => `
+        <div class="card">
+          <div class="row"><input class="nname" value="${esc(n.name || '')}" placeholder="${esc(n.mac)}" maxlength="23"></div>
+          <div class="row"><span class="muted">${esc(n.mac)}</span>
+            <span><button class="btn2 sbtn nrename">Переименовать</button><button class="btn2 sbtn ndel">Удалить</button></span>
+          </div>
+        </div>`).join('');
+      box.querySelectorAll('.card').forEach((c, i) => {
+        const mac = list[i].mac;
+        c.querySelector('.nrename').onclick = async () => {
+          const name = c.querySelector('.nname').value;
+          await fetch('/api/nodes/rename', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mac, name }) });
+          $('nmsg').textContent = 'Сохранено ✓';
+          setTimeout(() => { $('nmsg').textContent = ''; loadNodes(); }, 1200);
+        };
+        c.querySelector('.ndel').onclick = async () => {
+          await fetch('/api/nodes/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mac }) });
+          loadNodes();
+        };
+      });
+    }
+
+    // --- Wi-Fi ---
+    const STA_STATUS = ['не подключено', 'подключение…', 'подключено', 'ошибка подключения'];
+    const toggleWifiBoxes = () => {
+      const cli = $('wmode').value === '1';
+      $('apBox').style.display  = cli ? 'none' : 'block';
+      $('staBox').style.display = cli ? 'block' : 'none';
+      $('staManualBox').style.display = $('stadhcp').value === '1' ? 'block' : 'none';
+    };
+
     async function loadWifi() {
       const j = await (await fetch('/api/wifi')).json();
-      $('apssid').value = j.ap_ssid || '';
-      $('apip').value = j.ap_ip || '';
+      $('wmode').value = String(j.mode);
+      $('apssid').value = j.ap_ssid || ''; $('apip').value = j.ap_ip || '';
+      $('stassid').value = j.sta_ssid || ''; $('stapass').value = '';
+      $('stadhcp').value = String(j.sta_manual || 0);
+      $('sip').value = j.sta_ip; $('smask').value = j.sta_mask; $('sgw').value = j.sta_gw;
+      $('sdns1').value = j.sta_dns1; $('sdns2').value = j.sta_dns2;
+      let st = STA_STATUS[j.sta_status] || '';
+      if (j.sta_lan_ip) st += ' (' + j.sta_lan_ip + ')';
+      $('staStatus').textContent = j.mode === 1 ? ('Статус: ' + st) : '';
+      $('staStatus').className = j.sta_status === 2 ? 'ok' : (j.sta_status === 3 ? 'err' : '');
+      toggleWifiBoxes();
     }
 
+    $('wmode').addEventListener('change', toggleWifiBoxes);
+    $('stadhcp').addEventListener('change', toggleWifiBoxes);
+    $('staselect').addEventListener('change', () => { if ($('staselect').value) $('stassid').value = $('staselect').value; });
+
+    $('btnScan').onclick = async () => {
+      $('btnScan').textContent = 'Поиск…'; $('btnScan').disabled = true;
+      await fetch('/api/wifi/scan', { method: 'POST' });
+      const poll = async () => {
+        const j = await (await fetch('/api/wifi/scan')).json();
+        if (j.scanning) { setTimeout(poll, 1200); return; }
+        const sel = $('staselect');
+        sel.innerHTML = '<option value="">—</option>';
+        (j.aps || []).forEach(a => {
+          const o = document.createElement('option');
+          o.value = a.ssid;
+          o.textContent = a.ssid + (a.secured ? ' 🔒' : '') + '  ' + a.rssi + 'dBm';
+          sel.appendChild(o);
+        });
+        $('btnScan').textContent = 'Поиск'; $('btnScan').disabled = false;
+      };
+      setTimeout(poll, 1200);
+    };
+
     $('btnWifiSave').onclick = async () => {
-      const body = { ap_ssid: $('apssid').value, ap_ip: $('apip').value };
+      const body = {
+        mode: +$('wmode').value,
+        ap_ssid: $('apssid').value, ap_ip: $('apip').value,
+        sta_ssid: $('stassid').value, sta_manual: +$('stadhcp').value,
+        sta_ip: $('sip').value, sta_mask: $('smask').value, sta_gw: $('sgw').value,
+        sta_dns1: $('sdns1').value, sta_dns2: $('sdns2').value };
+      if ($('stapass').value) body.sta_pass = $('stapass').value;   // пустой — не менять
       await fetch('/api/wifi', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       $('wmsg').textContent = 'Сохранено ✓';
       setTimeout(() => { $('wmsg').textContent = ''; loadWifi(); }, 1500);

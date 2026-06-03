@@ -16,21 +16,18 @@
   </div>
 
   <h2>Ноды</h2>
-  <table id="nodes">
-    <thead>
-      <tr><th>Нода</th><th>Темп.</th><th>Влажн.</th><th>Давл.</th><th>Получено</th></tr>
-    </thead>
-    <tbody><tr><td colspan="5">нет нод</td></tr></tbody>
-  </table>
+  <div id="nodes"><p class="muted">нет нод</p></div>
 
   <a class="btn" href="/settings">⚙️ Настройки</a>
 
   <script>
     const $ = id => document.getElementById(id);
+    const f1 = v => (typeof v === 'number' ? v.toFixed(1) : '—');
+    const esc = s => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+
     async function update() {
       try {
-        const r = await fetch('/api/data');
-        const j = await r.json();
+        const j = await (await fetch('/api/data')).json();
         if (j.date) {
           $('date').textContent = j.date;
           $('time').textContent = j.time;
@@ -39,21 +36,22 @@
       } catch (e) { /* нет связи — оставляем прочерки */ }
     }
 
-    // Ноды ESP-NOW: тянем список и обновляем таблицу.
-    const tbody = document.querySelector('#nodes tbody');
-    const f1 = v => (typeof v === 'number' ? v.toFixed(1) : '—');
+    // Ноды ESP-NOW: каждая — отдельная карточка (заголовок = имя или MAC).
+    const nodesBox = $('nodes');
     async function updateNodes() {
       try {
-        const r = await fetch('/api/nodes');
-        const list = await r.json();
+        const list = await (await fetch('/api/nodes')).json();
         if (!Array.isArray(list) || list.length === 0) {
-          tbody.innerHTML = '<tr><td colspan="5">нет нод</td></tr>';
+          nodesBox.innerHTML = '<p class="muted">нет нод</p>';
           return;
         }
-        tbody.innerHTML = list.map(n =>
-          `<tr><td>${n.mac}</td><td>${f1(n.temp)} °C</td><td>${f1(n.hum)} %</td>` +
-          `<td>${f1(n.pressure)} гПа</td><td>${n.time || '—'}</td></tr>`
-        ).join('');
+        nodesBox.innerHTML = list.map(n => `
+          <div class="card">
+            <div class="row"><span class="title">${esc(n.name || n.mac)}</span><span class="muted">${esc(n.time || '')}</span></div>
+            <div class="row"><span>Температура</span><b>${f1(n.temp)} °C</b></div>
+            <div class="row"><span>Влажность</span><b>${f1(n.hum)} %</b></div>
+            <div class="row"><span>Давление</span><b>${f1(n.pressure)} гПа</b></div>
+          </div>`).join('');
       } catch (e) { /* нет связи — оставляем как есть */ }
     }
 

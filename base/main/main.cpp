@@ -57,9 +57,9 @@ extern "C" void app_main(void)
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
 
-    // Сеть: поднимаем точку доступа (+ приёмник ESP-NOW внутри), веб-сервер и
-    // DNS-перехват. База всегда AP — клиентский режим убран (см.
-    // docs/espnow-ap-only.md). Сохранённые имя/IP точки применит s_settings.load().
+    // Сеть: инициализируем Wi-Fi-драйвер, обработчик STA-событий и веб-сервер.
+    // Радио (AP или клиент) поднимается ПОЗЖЕ из s_settings.load() — сначала
+    // читаем настройки, потом поднимаем эфир в нужном режиме (см. docs/espnow-wifi-coexist.md).
     captive_portal_start();
     blink_start();
     buzzer_init();
