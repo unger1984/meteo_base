@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+
 #include "peer.hpp"
 
 // Связь ноды по ESP-NOW: инициализация радио, поиск приёмника по каналам и
@@ -15,6 +17,11 @@ void init();
 bool discover_step(peer::Peer &out);
 
 // Отправить измерения сохранённому приёмнику. true — пакет принят к отправке.
+// Сбрасывает флаг ответа, чтобы wait_sleep() ловил только свежий DATA_RESP.
 bool send_data(const peer::Peer &p, float temp, float hum, float pressure);
+
+// Дождаться ответа базы (DATA_RESP) с интервалом сна, не дольше timeout_ms.
+// true + seconds, если ответ пришёл; false — база не ответила за это время.
+bool wait_sleep(uint16_t &seconds, int timeout_ms);
 
 } // namespace espnow

@@ -5,7 +5,7 @@
  * Фон (tick) сверяет текущее время с установленным; при совпадении —
  * перехватывает экран (requestFocus), всё мигает и играет выбранную мелодию.
  * Гасится нажатием энкодера (звонок выключается, но на следующий день
- * сработает снова) либо сам через 5 минут.
+ * сработает снова) либо сам по таймауту из настроек («Звонок», 1–10 мин).
  *
  * Доступен в карусели только когда включён в настройках.
  */
@@ -30,7 +30,6 @@ namespace {
 constexpr uint32_t EDIT_HOLD_MS       = 700;
 constexpr uint32_t EDIT_BLINK_HALF_MS = 350;
 constexpr uint32_t RING_BLINK_HALF_MS = 300;    // мигание во время звонка
-constexpr uint32_t RING_TIMEOUT_MS    = 1 * 60 * 1000;   // авто-выключение через 1 мин
 constexpr char     NVS_NS[]           = "alarm";
 
 uint32_t now_ms() { return (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS); }
@@ -109,7 +108,9 @@ void AlarmProgram::tick()
     if (!match) firedThisMinute_ = false;     // минута прошла — разрешаем след. срабатывание
 
     if (ringing_) {
-        if (now_ms() - ringStartMs_ >= RING_TIMEOUT_MS) stopRinging();  // сам выключился
+        // Длительность звонка до авто-выключения — из настроек (минуты).
+        uint32_t timeout_ms = (settings_ ? settings_->alarmRingTimeoutMin() : 1) * 60u * 1000u;
+        if (now_ms() - ringStartMs_ >= timeout_ms) stopRinging();  // сам выключился
         return;
     }
 

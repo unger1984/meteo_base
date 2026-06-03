@@ -24,6 +24,9 @@ extern "C" {
 #include <cstring>
 #include <cstdio>
 
+// Интервал сна нод (секунды) из настроек базы (см. program_settings.cpp).
+extern "C" int base_node_sleep_seconds(void);
+
 namespace {
 const char *TAG = "espnow_rx";
 
@@ -48,24 +51,42 @@ void rtc_now(char *buf, size_t n)
     }
 }
 
-// Ответить ноде на сопряжение: добавить её пиром (текущий канал) и послать RESP.
-void send_pair_resp(const uint8_t *mac)
+// Гарантировать, что нода добавлена пиром (нужно для unicast-ответа). Отвечаем
+// через AP-интерфейс, если он есть (AP/APSTA) — он не связан PMF; через STA
+// только если режим чисто клиентский. Канал 0 = текущий канал интерфейса.
+void ensure_peer(const uint8_t *mac)
 {
+    if (esp_now_is_peer_exist(mac)) return;
+
     wifi_mode_t mode = WIFI_MODE_NULL;
     esp_wifi_get_mode(&mode);
-    // Отвечаем через AP-интерфейс, если он есть (AP/APSTA) — он не связан PMF;
-    // через STA только если режим чисто клиентский.
     wifi_interface_t ifx = (mode == WIFI_MODE_STA) ? WIFI_IF_STA : WIFI_IF_AP;
 
-    if (!esp_now_is_peer_exist(mac)) {
-        esp_now_peer_info_t pi = {};
-        memcpy(pi.peer_addr, mac, 6);
-        pi.channel = 0;          // 0 = текущий канал интерфейса
-        pi.ifidx   = ifx;
-        pi.encrypt = false;
-        esp_now_add_peer(&pi);
-    }
+    esp_now_peer_info_t pi = {};
+    memcpy(pi.peer_addr, mac, 6);
+    pi.channel = 0;
+    pi.ifidx   = ifx;
+    pi.encrypt = false;
+    esp_now_add_peer(&pi);
+}
+
+// Ответить ноде на сопряжение: «я приёмник».
+void send_pair_resp(const uint8_t *mac)
+{
+    ensure_peer(mac);
     espnow_hdr_t resp = { ESPNOW_MAGIC, ESPNOW_VERSION, ESPNOW_PAIR_RESP };
+    esp_now_send(mac, reinterpret_cast<const uint8_t *>(&resp), sizeof resp);
+}
+
+// Ответить ноде на данные: сколько спать до следующего пробуждения (из настроек).
+void send_sleep_resp(const uint8_t *mac)
+{
+    ensure_peer(mac);
+    espnow_data_resp_t resp = {};
+    resp.hdr.magic   = ESPNOW_MAGIC;
+    resp.hdr.version = ESPNOW_VERSION;
+    resp.hdr.type    = ESPNOW_DATA_RESP;
+    resp.sleep_seconds = (uint16_t)base_node_sleep_seconds();
     esp_now_send(mac, reinterpret_cast<const uint8_t *>(&resp), sizeof resp);
 }
 
@@ -84,9 +105,10 @@ void rx_task(void *)
             char ts[16];
             rtc_now(ts, sizeof ts);
             node_registry::update(ev.mac, ev.data.temp, ev.data.hum, ev.data.pressure, ts);
-            ESP_LOGI(TAG, "данные от %02X:%02X:%02X:%02X:%02X:%02X t=%.1f h=%.1f p=%.1f",
+            send_sleep_resp(ev.mac);   // в ответ — интервал сна до след. пробуждения
+            ESP_LOGI(TAG, "данные от %02X:%02X:%02X:%02X:%02X:%02X t=%.1f h=%.1f p=%.1f, сон %d с",
                      ev.mac[0], ev.mac[1], ev.mac[2], ev.mac[3], ev.mac[4], ev.mac[5],
-                     ev.data.temp, ev.data.hum, ev.data.pressure);
+                     ev.data.temp, ev.data.hum, ev.data.pressure, base_node_sleep_seconds());
         }
     }
 }

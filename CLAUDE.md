@@ -11,7 +11,9 @@ be in Russian.
 Firmware for a weather station on **ESP32** (30-pin DevKit, CH340). Real-time
 clock (DS3231), temperature, OLED display with an encoder-driven screen
 carousel, alarm clock, Wi-Fi (AP captive portal **or** STA client) with a
-password-protected web UI. Remote ESP-NOW sensor nodes (ESP32-C3) are in progress.
+password-protected web UI. Remote ESP-NOW sensor nodes (ESP32-C3) report
+temp/humidity/pressure and sleep between sends; the base replies with each node's
+sleep interval (bidirectional).
 
 ## Repository layout (monorepo)
 
@@ -22,14 +24,14 @@ command):
 
 | Folder | Target | Contents |
 |--------|--------|----------|
-| `base/` | ESP32 | main board: display, RTC, UI, Wi-Fi, web — the bulk of the code |
-| `remote-temp/` | ESP32-C3 | node: outdoor temp/humidity/pressure sensor (in progress) |
+| `base/` | ESP32 | main board: display, RTC, UI, Wi-Fi, web, ESP-NOW receiver — the bulk of the code |
+| `remote-temp/` | ESP32-C3 | node: outdoor temp/humidity/pressure sensor (AHT20+BMP280), ESP-NOW sender, deep sleep |
+| `common/` | — | shared code for base + nodes: the ESP-NOW protocol (`espnow_proto.h`) |
 
 More nodes get their own sibling folders (`indoor/`, etc.). Repo-level
 `README.md`, `CLAUDE.md`, `docs/` stay at root. Each project has its own
-`sdkconfig`/target; run `idf.py set-target esp32c3` once in a C3 node folder. A
-`common/` folder for shared code (ESP-NOW protocol) will be added when ESP-NOW
-work starts.
+`sdkconfig`/target; run `idf.py set-target esp32c3` once in a C3 node folder.
+`common/` is pulled into both firmwares via `EXTRA_COMPONENT_DIRS ../common`.
 
 ## Build & flash
 

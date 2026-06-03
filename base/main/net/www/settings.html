@@ -29,6 +29,7 @@
       <div class="card">
         <div class="row"><span>Яркость, %</span><input type="number" id="bright" min="10" max="100"></div>
         <div class="row"><span>Автопрокрутка, с</span><input type="number" id="auto" min="2" max="30"></div>
+        <div class="row"><span>Сон нод, мин</span><input type="number" id="nodesleep" min="1" max="60"></div>
         <div class="row"><span>Будильник</span><input type="checkbox" id="alarm"></div>
         <div id="alarmBox">
           <div class="row"><span>Время будильника</span>
@@ -40,6 +41,7 @@
               <option value="2">Катюша</option>
             </select>
           </div>
+          <div class="row"><span>Звонок, мин</span><input type="number" id="alarmoff" min="1" max="10"></div>
         </div>
         <button class="btn" id="btnSave">Сохранить</button>
         <button class="btn2" id="btnClock">Синхронизировать время с этим устройством</button>
@@ -120,8 +122,10 @@
       if (r.status === 401) { show('login'); return; }
       const j = await r.json();
       $('bright').value = j.bright; $('auto').value = j.auto;
+      $('nodesleep').value = j.nodesleep;
       $('alarm').checked = !!j.alarm;
       $('ah').value = j.alarm_h; $('am').value = j.alarm_m; $('melody').value = j.melody;
+      $('alarmoff').value = j.alarmoff;
       toggleAlarm();
       show('form');
       tab('general');
@@ -228,6 +232,7 @@
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           bright: +$('bright').value, auto: +$('auto').value,
+          nodesleep: +$('nodesleep').value, alarmoff: +$('alarmoff').value,
           alarm: $('alarm').checked ? 1 : 0, melody: +$('melody').value,
           alarm_h: +$('ah').value, alarm_m: +$('am').value }) });
       $('msg').textContent = 'Сохранено ✓';

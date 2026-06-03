@@ -32,13 +32,24 @@ constexpr char     NVS_NS[]           = "settings";
 
 uint32_t now_ms() { return (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS); }
 
+// Единственный экземпляр настроек — для C-доступа из espnow_rx (интервал сна).
+SettingsProgram *s_self = nullptr;
+
 }  // namespace
+
+// Интервал сна нод в секундах — для приёмника ESP-NOW (отдаёт ноде в ответ).
+// До load() (т.е. до старта) — дефолт 60 с (1 мин).
+extern "C" int base_node_sleep_seconds(void)
+{
+    return s_self ? s_self->nodeSleepMin() * 60 : 60;
+}
 
 // --- Видимость и навигация по видимым полям -----------------------------------
 
 bool SettingsProgram::isVisible(int realIdx) const
 {
-    if (realIdx == IDX_MELODY) return alarmOn_ != 0;  // мелодия — при будильнике
+    // Мелодия и длительность звонка — только при включённом будильнике.
+    if (realIdx == IDX_MELODY || realIdx == IDX_ALARMOFF) return alarmOn_ != 0;
     return true;
 }
 
@@ -93,6 +104,7 @@ void SettingsProgram::save()
 
 void SettingsProgram::load()
 {
+    s_self = this;   // для base_node_sleep_seconds()
     settings_nvs_load(NVS_NS, settings_, COUNT);
     wifi_.load();
     applyLive();

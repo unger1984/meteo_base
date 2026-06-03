@@ -51,3 +51,6 @@ eim_config.toml
 .TemporaryItems
 .VolumeIcon.icns
 .DocumentRevisions-V100
+
+# Планировочные артефакты CodePatrol (дизайны/планы задач)
+.ai/

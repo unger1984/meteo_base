@@ -3,6 +3,10 @@
 #include "input.hpp"
 #include "peer.hpp"
 #include "espnow.hpp"
+#include "config.hpp"
+#include "i2c_bus.h"
+#include "aht20.h"
+#include "bmp280.h"
 #include "led.h"
 #include "power.h"
 #include "esp_log.h"
@@ -11,7 +15,6 @@
 #include "freertos/task.h"
 
 namespace {
-constexpr int SLEEP_MS         = 5000;   // сон между циклами (deep sleep)
 constexpr int STARTUP_PAUSE_MS = 1000;   // пауза на старте: распознать длинное
 const char *TAG = "node";
 }
@@ -31,6 +34,14 @@ void Node::run()
     input::start();
     espnow::init();                 // радио для поиска/отправки (на время бодрствования)
 
+    // Датчики на шине I2C. deep sleep стирает RAM, поэтому поднимаем каждое
+    // пробуждение, до режима ОТПРАВКА (он читает AHT20 + BMP280).
+    if (i2c_bus_init() != ESP_OK) {
+        ESP_LOGE(TAG, "шина I2C не поднята — измерений не будет");
+    }
+    aht20_init();                   // драйверы сами логируют ошибки подключения
+    bmp280_init();
+
     ESP_LOGI(TAG, "старт: %s",
              power_woke_by_button() ? "пробуждение по кнопке" : "таймер/питание");
 
@@ -39,9 +50,12 @@ void Node::run()
         id = dispatch(id);
     }
 
+    // Интервал сна — из настроек (его присылает база в ответ на данные;
+    // SendMode уже мог обновить NVS). Дефолт 60 с при первом включении.
+    uint32_t sleep_ms = (uint32_t)cfg::sleep_seconds() * 1000;
     led_set(false);
-    ESP_LOGI(TAG, "СОН %d мс", SLEEP_MS);
-    power_sleep(SLEEP_MS, true);     // deep sleep; пробуждение → run() заново
+    ESP_LOGI(TAG, "СОН %u мс", (unsigned)sleep_ms);
+    power_sleep(sleep_ms, true);     // deep sleep; пробуждение → run() заново
 }
 
 ModeId Node::decideInitial()

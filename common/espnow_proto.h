@@ -18,6 +18,7 @@ enum {
     ESPNOW_PAIR_REQ  = 1,   // нода → broadcast: «кто приёмник?»
     ESPNOW_PAIR_RESP = 2,   // база → нода: «я приёмник»
     ESPNOW_DATA      = 3,   // нода → база: измерения
+    ESPNOW_DATA_RESP = 4,   // база → нода: интервал сна до следующего пробуждения
 };
 
 // Общий заголовок всех сообщений.
@@ -34,3 +35,10 @@ typedef struct __attribute__((packed)) {
     float hum;        // влажность, %
     float pressure;   // давление, гПа
 } espnow_data_t;
+
+// Ответ базы на данные (type == ESPNOW_DATA_RESP): сколько ноде спать до
+// следующего пробуждения. Секунды (60..3600 = 1..60 мин).
+typedef struct __attribute__((packed)) {
+    espnow_hdr_t hdr;
+    uint16_t sleep_seconds;
+} espnow_data_resp_t;

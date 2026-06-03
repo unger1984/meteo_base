@@ -26,6 +26,9 @@ public:
     // Доступ к настройкам будильника (для AlarmProgram на этапе 4).
     bool alarmEnabled() const { return alarmOn_ != 0; }
     int  alarmMelody() const  { return melody_; }
+    int  alarmRingTimeoutMin() const { return alarmOff_; }  // длительность звонка, мин
+
+    int  nodeSleepMin() const { return nodeSleep_; }        // интервал сна нод, мин
 
     // Веб-API: сериализация/применение настроек.
     void webToJson(cJSON *root) const;
@@ -39,19 +42,24 @@ private:
     // Значения-источники правды.
     int brightness_ = 80;   // %
     int autoCycle_  = 5;    // секунды
+    int nodeSleep_  = 1;    // минуты — интервал сна нод (база отдаёт его ноде)
     int alarmOn_    = 0;    // 0/1
     int melody_     = 1;    // 1 — Тетрис, 2 — Катюша
+    int alarmOff_   = 1;    // минуты — длительность звонка будильника до авто-стопа
 
-    static constexpr int COUNT = 5;
-    static constexpr int IDX_MELODY = 3;  // условный пункт (виден при будильнике)
-    static constexpr int IDX_WIFI   = 4;  // пункт-переход в подменю Wi-Fi
+    static constexpr int COUNT = 7;
+    static constexpr int IDX_MELODY   = 4;  // условный пункт (виден при будильнике)
+    static constexpr int IDX_ALARMOFF = 5;  // условный пункт (виден при будильнике)
+    static constexpr int IDX_WIFI     = 6;  // пункт-переход в подменю Wi-Fi
 
     Setting settings_[COUNT] = {
-        { "bright", "Яркость",       SettingType::Int,    &brightness_, 10, 100, " %" },
-        { "auto",   "Автопрокрутка", SettingType::Int,    &autoCycle_,   2,  30, " с" },
-        { "alarm",  "Будильник",     SettingType::Bool,   &alarmOn_,      0,   1, ""   },
-        { "melody", "Мелодия",       SettingType::Int,    &melody_,       1,   2, ""   },
-        { "wifi",   "WiFi",          SettingType::Action, nullptr,        0,   0, ""   },
+        { "bright",    "Яркость",       SettingType::Int,    &brightness_, 10, 100, " %"   },
+        { "auto",      "Автопрокрутка", SettingType::Int,    &autoCycle_,   2,  30, " с"   },
+        { "nodesleep", "Сон нод",       SettingType::Int,    &nodeSleep_,   1,  60, " мин" },
+        { "alarm",     "Будильник",     SettingType::Bool,   &alarmOn_,      0,   1, ""     },
+        { "melody",    "Мелодия",       SettingType::Int,    &melody_,       1,   2, ""     },
+        { "alarmoff",  "Звонок",        SettingType::Int,    &alarmOff_,     1,  10, " мин" },
+        { "wifi",      "WiFi",          SettingType::Action, nullptr,        0,   0, ""     },
     };
 
     WifiScreen wifi_;        // вложенный подэкран Wi-Fi

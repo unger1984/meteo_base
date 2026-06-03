@@ -26,6 +26,9 @@ const uint8_t BROADCAST[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 std::atomic<bool> g_got_resp{false};   // пришёл PAIR_RESP
 uint8_t           g_resp_mac[6];       // MAC ответившего приёмника
 
+std::atomic<bool>     g_got_sleep{false};   // пришёл DATA_RESP
+std::atomic<uint16_t> g_sleep_seconds{0};   // интервал сна из ответа базы
+
 esp_err_t send_pair_req()
 {
     espnow_hdr_t req = { ESPNOW_MAGIC, ESPNOW_VERSION, ESPNOW_PAIR_REQ };
@@ -47,6 +50,10 @@ static void on_recv(const esp_now_recv_info_t *info, const uint8_t *data, int le
     if (h->type == ESPNOW_PAIR_RESP) {
         memcpy(g_resp_mac, info->src_addr, 6);
         g_got_resp.store(true);
+    } else if (h->type == ESPNOW_DATA_RESP && len >= (int)sizeof(espnow_data_resp_t)) {
+        const espnow_data_resp_t *r = reinterpret_cast<const espnow_data_resp_t *>(data);
+        g_sleep_seconds.store(r->sleep_seconds);
+        g_got_sleep.store(true);
     }
 }
 }
@@ -130,5 +137,18 @@ bool espnow::send_data(const peer::Peer &p, float temp, float hum, float pressur
     msg.hum      = hum;
     msg.pressure = pressure;
 
+    g_got_sleep.store(false);   // ждём ответ только на эту отправку
     return esp_now_send(p.mac, reinterpret_cast<const uint8_t *>(&msg), sizeof msg) == ESP_OK;
+}
+
+bool espnow::wait_sleep(uint16_t &seconds, int timeout_ms)
+{
+    for (int t = 0; t < timeout_ms && !g_got_sleep.load(); t += 10) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (!g_got_sleep.load()) {
+        return false;
+    }
+    seconds = g_sleep_seconds.load();
+    return true;
 }
