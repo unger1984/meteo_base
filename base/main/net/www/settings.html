@@ -38,41 +38,14 @@
     <button class="btn2" id="btnLogout">Выйти</button>
   </div>
 
-  <!-- Настройки Wi-Fi (после входа) -->
+  <!-- Настройки точки доступа (после входа) -->
   <div id="wifi" class="card" style="display:none">
-    <h2 style="margin:0 0 8px">📶 Wi-Fi</h2>
-    <div class="row"><span>Режим</span>
-      <select id="wmode"><option value="0">Точка доступа</option><option value="1">Клиент</option></select>
-    </div>
-
-    <div id="apBox">
-      <div class="row"><span>Имя сети</span><input id="apssid" maxlength="32"></div>
-      <div class="row"><span>IP</span><input id="apip"></div>
-    </div>
-
-    <div id="staBox">
-      <div class="row"><span>Найти сеть</span>
-        <span><select id="staselect"><option value="">—</option></select>
-        <button class="btn2" id="btnScan" style="width:auto;padding:4px 10px">Поиск</button></span>
-      </div>
-      <div class="row"><span>Сеть (SSID)</span><input id="stassid" maxlength="32"></div>
-      <div class="row"><span>Пароль</span><input type="password" id="stapass" placeholder="(не менять)"></div>
-      <div class="row"><span>IP-адрес</span>
-        <select id="stadhcp"><option value="0">DHCP (авто)</option><option value="1">Вручную</option></select>
-      </div>
-      <div id="staManualBox">
-        <div class="row"><span>IP</span><input id="sip"></div>
-        <div class="row"><span>Маска</span><input id="smask"></div>
-        <div class="row"><span>Шлюз</span><input id="sgw"></div>
-        <div class="row"><span>DNS 1</span><input id="sdns1"></div>
-        <div class="row"><span>DNS 2</span><input id="sdns2"></div>
-      </div>
-      <p id="staStatus"></p>
-    </div>
-
-    <button class="btn" id="btnWifiSave">Сохранить Wi-Fi</button>
+    <h2 style="margin:0 0 8px">📶 Точка доступа</h2>
+    <div class="row"><span>Имя сети</span><input id="apssid" maxlength="32"></div>
+    <div class="row"><span>IP</span><input id="apip"></div>
+    <button class="btn" id="btnWifiSave">Сохранить</button>
     <p id="wmsg" class="ok"></p>
-    <p class="err" style="font-size:.85em">⚠️ Смена настроек Wi-Fi может разорвать это соединение — возможно, придётся переподключиться.</p>
+    <p class="err" style="font-size:.85em">⚠️ Смена имени/IP точки разорвёт это соединение — переподключитесь к новой сети.</p>
   </div>
 
   <a class="btn2" href="/">← К данным</a>
@@ -96,61 +69,15 @@
       loadWifi();
     }
 
-    // --- Wi-Fi ---
-    const STA_STATUS = ['не подключено', 'подключение…', 'подключено', 'ошибка подключения'];
-    const toggleWifiBoxes = () => {
-      const cli = $('wmode').value === '1';
-      $('apBox').style.display  = cli ? 'none' : 'block';
-      $('staBox').style.display = cli ? 'block' : 'none';
-      $('staManualBox').style.display = $('stadhcp').value === '1' ? 'block' : 'none';
-    };
-
+    // --- Точка доступа (только имя + IP; клиентский режим убран, см. docs) ---
     async function loadWifi() {
       const j = await (await fetch('/api/wifi')).json();
-      $('wmode').value = String(j.mode);
-      $('apssid').value = j.ap_ssid || ''; $('apip').value = j.ap_ip || '';
-      $('stassid').value = j.sta_ssid || ''; $('stapass').value = '';
-      $('stadhcp').value = String(j.sta_manual || 0);
-      $('sip').value = j.sta_ip; $('smask').value = j.sta_mask; $('sgw').value = j.sta_gw;
-      $('sdns1').value = j.sta_dns1; $('sdns2').value = j.sta_dns2;
-      let st = STA_STATUS[j.sta_status] || '';
-      if (j.sta_lan_ip) st += ' (' + j.sta_lan_ip + ')';
-      $('staStatus').textContent = j.mode === 1 ? ('Статус: ' + st) : '';
-      $('staStatus').className = j.sta_status === 2 ? 'ok' : (j.sta_status === 3 ? 'err' : '');
-      toggleWifiBoxes();
+      $('apssid').value = j.ap_ssid || '';
+      $('apip').value = j.ap_ip || '';
     }
 
-    $('wmode').addEventListener('change', toggleWifiBoxes);
-    $('stadhcp').addEventListener('change', toggleWifiBoxes);
-    $('staselect').addEventListener('change', () => { if ($('staselect').value) $('stassid').value = $('staselect').value; });
-
-    $('btnScan').onclick = async () => {
-      $('btnScan').textContent = 'Поиск…'; $('btnScan').disabled = true;
-      await fetch('/api/wifi/scan', { method: 'POST' });
-      const poll = async () => {
-        const j = await (await fetch('/api/wifi/scan')).json();
-        if (j.scanning) { setTimeout(poll, 1200); return; }
-        const sel = $('staselect');
-        sel.innerHTML = '<option value="">—</option>';
-        (j.aps || []).forEach(a => {
-          const o = document.createElement('option');
-          o.value = a.ssid;
-          o.textContent = a.ssid + (a.secured ? ' 🔒' : '') + '  ' + a.rssi + 'dBm';
-          sel.appendChild(o);
-        });
-        $('btnScan').textContent = 'Поиск'; $('btnScan').disabled = false;
-      };
-      setTimeout(poll, 1200);
-    };
-
     $('btnWifiSave').onclick = async () => {
-      const body = {
-        mode: +$('wmode').value,
-        ap_ssid: $('apssid').value, ap_ip: $('apip').value,
-        sta_ssid: $('stassid').value, sta_manual: +$('stadhcp').value,
-        sta_ip: $('sip').value, sta_mask: $('smask').value, sta_gw: $('sgw').value,
-        sta_dns1: $('sdns1').value, sta_dns2: $('sdns2').value };
-      if ($('stapass').value) body.sta_pass = $('stapass').value;   // пустой — не менять
+      const body = { ap_ssid: $('apssid').value, ap_ip: $('apip').value };
       await fetch('/api/wifi', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       $('wmsg').textContent = 'Сохранено ✓';
       setTimeout(() => { $('wmsg').textContent = ''; loadWifi(); }, 1500);

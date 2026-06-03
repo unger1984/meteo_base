@@ -57,7 +57,9 @@ extern "C" void app_main(void)
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
 
-    // Captive-портал, индикация и зуммер.
+    // Сеть: поднимаем точку доступа (+ приёмник ESP-NOW внутри), веб-сервер и
+    // DNS-перехват. База всегда AP — клиентский режим убран (см.
+    // docs/espnow-ap-only.md). Сохранённые имя/IP точки применит s_settings.load().
     captive_portal_start();
     blink_start();
     buzzer_init();

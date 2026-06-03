@@ -1,0 +1,5 @@
+# Значения по умолчанию ноды remote-temp. Применяются при генерации sdkconfig
+# (в т.ч. после set-target/fullclean), поэтому цель и размер флеша не теряются.
+CONFIG_IDF_TARGET="esp32c3"
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="4MB"

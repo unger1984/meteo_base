@@ -27,11 +27,11 @@
 #include "blink.h"
 #include "ds3231.h"
 #include "web_api.hpp"
+#include "espnow_rx.hpp"   // пере-инициализация приёмника при смене режима Wi-Fi
 
 #define AP_SSID_DEFAULT "Meteo-Setup"
 #define AP_CHANNEL  1
 #define AP_MAX_CONN 4
-#define STA_MAX_RETRY 5             // попыток переподключения до статуса FAILED
 
 static const char *TAG = "captive";
 
@@ -44,11 +44,7 @@ static char         s_ssid[33] = AP_SSID_DEFAULT;
 static esp_netif_t *s_ap_netif = NULL;
 
 // --- Состояние клиентского режима (STA) ---
-static esp_netif_t       *s_sta_netif = NULL;
-static volatile wifi_sta_status_t s_sta_status = WIFI_STA_IDLE;
-static volatile int       s_sta_retry  = 0;
-static volatile bool      s_scan_done  = false;
-static volatile bool      s_portal_on  = true;   // captive-редирект активен (только в AP)
+static volatile bool      s_portal_on  = true;   // captive-редирект активен (всегда AP)
 
 // Статика веб-портала, вшитая через EMBED_TXTFILES в CMakeLists.
 extern const char index_html_start[]    asm("_binary_index_html_start");
@@ -309,167 +305,36 @@ static void apply_ap_ip(esp_netif_t *netif)
                     ESP_NETIF_CAPTIVEPORTAL_URI, captive_uri, strlen(captive_uri));
 }
 
-// ---------------------------------------------------------------------------
-// Клиентский режим (STA): события, скан, подключение.
-// ---------------------------------------------------------------------------
-static void wifi_event_handler(void *arg, esp_event_base_t base,
-                               int32_t id, void *data)
+// Инициализация драйвера Wi-Fi и старт радио — каждое строго один раз.
+static bool s_wifi_inited  = false;
+static bool s_wifi_started = false;
+
+static void wifi_init_once(void)
 {
-    (void)arg; (void)data;
-    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-        if (s_sta_status == WIFI_STA_CONNECTING) esp_wifi_connect();
-    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
-        if (s_sta_status == WIFI_STA_CONNECTED) {
-            // Потеряли установленное соединение — пробуем переподключиться.
-            s_sta_status = WIFI_STA_CONNECTING;
-            s_sta_retry  = 0;
-            esp_wifi_connect();
-        } else if (s_sta_status == WIFI_STA_CONNECTING && s_sta_retry < STA_MAX_RETRY) {
-            s_sta_retry++;
-            esp_wifi_connect();
-        } else if (s_sta_status == WIFI_STA_CONNECTING) {
-            s_sta_status = WIFI_STA_FAILED;
-            ESP_LOGW(TAG, "STA: не удалось подключиться");
-        }
-    } else if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
-        s_scan_done = true;
-    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
-        s_sta_retry  = 0;
-        s_sta_status = WIFI_STA_CONNECTED;
-        ip_event_got_ip_t *e = (ip_event_got_ip_t *)data;
-        ESP_LOGI(TAG, "STA: получен IP " IPSTR, IP2STR(&e->ip_info.ip));
-    }
+    if (s_wifi_inited) return;
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    cfg.ampdu_rx_enable = false;  // воркэраунд: без агрегации Android не рвёт HTTP
+    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+    s_wifi_inited = true;
 }
 
-// Прописывает статический IP/маску/шлюз/DNS на STA-интерфейс (DHCP-клиент off).
-static void apply_sta_static_ip(esp_netif_t *netif, const wifi_sta_ipcfg_t *c)
+static void wifi_start_once(void)
 {
-    char s[16];
-    esp_netif_dhcpc_stop(netif);
-
-    esp_netif_ip_info_t ip = { 0 };
-    snprintf(s, sizeof s, "%u.%u.%u.%u", c->ip[0],   c->ip[1],   c->ip[2],   c->ip[3]);   ip.ip.addr      = esp_ip4addr_aton(s);
-    snprintf(s, sizeof s, "%u.%u.%u.%u", c->mask[0], c->mask[1], c->mask[2], c->mask[3]); ip.netmask.addr = esp_ip4addr_aton(s);
-    snprintf(s, sizeof s, "%u.%u.%u.%u", c->gw[0],   c->gw[1],   c->gw[2],   c->gw[3]);   ip.gw.addr      = esp_ip4addr_aton(s);
-    esp_netif_set_ip_info(netif, &ip);
-
-    esp_netif_dns_info_t dns = { .ip = { .type = ESP_IPADDR_TYPE_V4 } };
-    snprintf(s, sizeof s, "%u.%u.%u.%u", c->dns1[0], c->dns1[1], c->dns1[2], c->dns1[3]);
-    dns.ip.u_addr.ip4.addr = esp_ip4addr_aton(s);
-    esp_netif_set_dns_info(netif, ESP_NETIF_DNS_MAIN, &dns);
-    snprintf(s, sizeof s, "%u.%u.%u.%u", c->dns2[0], c->dns2[1], c->dns2[2], c->dns2[3]);
-    dns.ip.u_addr.ip4.addr = esp_ip4addr_aton(s);
-    esp_netif_set_dns_info(netif, ESP_NETIF_DNS_BACKUP, &dns);
-}
-
-static void ensure_sta_netif(void)
-{
-    if (!s_sta_netif) s_sta_netif = esp_netif_create_default_wifi_sta();
-}
-
-void wifi_portal_scan_start(void)
-{
-    ensure_sta_netif();
-    // Скан требует включённого STA — поднимаем APSTA, не роняя точку доступа.
-    esp_wifi_set_mode(WIFI_MODE_APSTA);
-    s_scan_done = false;
-    wifi_scan_config_t sc = { 0 };   // активный скан всех каналов
-    if (esp_wifi_scan_start(&sc, false) != ESP_OK) {
-        s_scan_done = true;          // не запустился — считаем «готово», пустой список
-        ESP_LOGW(TAG, "scan_start не запустился");
-    }
-}
-
-bool wifi_portal_scan_done(void) { return s_scan_done; }
-
-int wifi_portal_scan_get(wifi_ap_t *out, int max)
-{
-    uint16_t num = 0;
-    esp_wifi_scan_get_ap_num(&num);
-    if (num == 0 || max <= 0) return 0;
-    if (num > max) num = max;
-
-    wifi_ap_record_t *recs = calloc(num, sizeof(wifi_ap_record_t));
-    if (!recs) return 0;
-    uint16_t got = num;
-    esp_wifi_scan_get_ap_records(&got, recs);
-    for (int i = 0; i < got; ++i) {
-        strncpy(out[i].ssid, (char *)recs[i].ssid, sizeof out[i].ssid - 1);
-        out[i].ssid[sizeof out[i].ssid - 1] = '\0';
-        out[i].rssi    = recs[i].rssi;
-        out[i].secured = recs[i].authmode != WIFI_AUTH_OPEN;
-    }
-    free(recs);
-    return got;
-}
-
-void wifi_portal_sta_connect(const char *ssid, const char *pass,
-                             const wifi_sta_ipcfg_t *ipcfg)
-{
-    if (!ssid || !ssid[0]) return;
-    ensure_sta_netif();
-
-    if (ipcfg && !ipcfg->use_dhcp) apply_sta_static_ip(s_sta_netif, ipcfg);
-    else                           esp_netif_dhcpc_start(s_sta_netif);  // вернуть DHCP (no-op если уже)
-
-    wifi_config_t sta = { 0 };
-    strncpy((char *)sta.sta.ssid,     ssid,            sizeof sta.sta.ssid - 1);
-    strncpy((char *)sta.sta.password, pass ? pass : "", sizeof sta.sta.password - 1);
-
-    // На время попытки сохраняем AP (APSTA) — не теряем доступ при ошибке.
-    esp_wifi_set_mode(WIFI_MODE_APSTA);
-    esp_wifi_set_config(WIFI_IF_STA, &sta);
-    s_sta_retry  = 0;
-    s_sta_status = WIFI_STA_CONNECTING;
-    esp_wifi_connect();
-    ESP_LOGI(TAG, "STA: подключаюсь к '%s'", ssid);
-}
-
-wifi_sta_status_t wifi_portal_sta_status(void) { return s_sta_status; }
-
-bool wifi_portal_sta_ip(uint8_t out[4])
-{
-    if (!s_sta_netif || s_sta_status != WIFI_STA_CONNECTED) return false;
-    esp_netif_ip_info_t ip;
-    if (esp_netif_get_ip_info(s_sta_netif, &ip) != ESP_OK || ip.ip.addr == 0) return false;
-    out[0] = esp_ip4_addr1_16(&ip.ip); out[1] = esp_ip4_addr2_16(&ip.ip);
-    out[2] = esp_ip4_addr3_16(&ip.ip); out[3] = esp_ip4_addr4_16(&ip.ip);
-    return true;
-}
-
-void wifi_portal_finalize_sta(void)
-{
-    // Подключение подтверждено — гасим AP и портал, остаёмся чистым STA.
-    stop_dns();
-    s_portal_on = false;
-    esp_wifi_set_mode(WIFI_MODE_STA);
-    ESP_LOGI(TAG, "Переход в чистый STA, точка доступа выключена");
-}
-
-void wifi_portal_to_ap(void)
-{
-    s_sta_status = WIFI_STA_IDLE;
-    s_portal_on  = true;
-    esp_wifi_set_mode(WIFI_MODE_AP);
-    start_dns();   // перехват мог быть остановлен при переходе в STA
-    ESP_LOGI(TAG, "Возврат в режим точки доступа");
+    if (s_wifi_started) return;
+    ESP_ERROR_CHECK(esp_wifi_start());
+    s_wifi_started = true;
 }
 
 static void start_softap(void)
 {
-    s_ap_netif = esp_netif_create_default_wifi_ap();
+    wifi_init_once();
+    if (!s_ap_netif) s_ap_netif = esp_netif_create_default_wifi_ap();
 
     esp_netif_dhcps_stop(s_ap_netif);
-
     // IP точки доступа из s_ip (по умолчанию 4.3.2.1; переопределяется
     // сохранённым в настройках значением через captive_portal_set_ip()).
     apply_ap_ip(s_ap_netif);
-
     esp_netif_dhcps_start(s_ap_netif);
-
-    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    cfg.ampdu_rx_enable = false;  // воркэраунд: без агрегации Android не рвёт HTTP
-    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
 
     wifi_config_t ap_cfg = {
         .ap = {
@@ -480,9 +345,21 @@ static void start_softap(void)
     };
     strncpy((char *)ap_cfg.ap.ssid, s_ssid, sizeof ap_cfg.ap.ssid);
     ap_cfg.ap.ssid_len = strlen(s_ssid);
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
+    // APSTA, а не чистый AP: AP обслуживает веб/клиентов, а idle-STA нужен для
+    // надёжного приёма ESP-NOW от STA-нод (чистый AP их кадры принимает плохо;
+    // рабочий паттерн ESP-NOW-шлюза — WIFI_AP_STA).
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_cfg));
-    ESP_ERROR_CHECK(esp_wifi_start());
+    wifi_start_once();
+
+    // Явно поднимаем мощность TX до максимума (вдруг дефолт занижен) и логируем
+    // фактическую. Если дальность всё равно мала — упираемся в антенну платы.
+    esp_wifi_set_max_tx_power(84);   // 84 = 21 dBm; чип клампит до своего максимума
+    int8_t txp = 0;
+    esp_wifi_get_max_tx_power(&txp);
+    ESP_LOGI(TAG, "TX power базы: %d ед. (%.2f dBm)", txp, txp * 0.25);
+
+    espnow_rx_start();   // приёмник ESP-NOW на канале точки доступа
 
     ESP_LOGI(TAG, "Точка доступа '%s' поднята, портал на http://%u.%u.%u.%u/",
              s_ssid, s_ip[0], s_ip[1], s_ip[2], s_ip[3]);
@@ -522,15 +399,20 @@ void captive_portal_set_ssid(const char *ssid)
     ESP_LOGI(TAG, "SSID точки доступа изменён на '%s'", s_ssid);
 }
 
+void captive_portal_raise_ap(void)
+{
+    // Поднять точку доступа (+ приёмник ESP-NOW в start_softap) и DNS-перехват
+    // с ТЕКУЩИМИ s_ssid/s_ip. Вызывать ПОСЛЕ чтения сохранённых настроек, чтобы
+    // точка сразу вышла в эфир с нужным именем/IP, а не дефолтным.
+    start_softap();
+    start_dns();
+}
+
 void captive_portal_start(void)
 {
-    // Обработчик событий Wi-Fi/IP — нужен для клиентского режима (STA).
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(
-        WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event_handler, NULL, NULL));
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(
-        IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event_handler, NULL, NULL));
-
-    start_softap();
+    // Только драйвер Wi-Fi + веб-сервер. Саму точку доступа поднимает отдельно
+    // captive_portal_raise_ap() уже после чтения настроек (см. wifi_screen::load).
+    // Клиентский режим убран (WPA3/PMF несовместим с ESP-NOW — docs/espnow-ap-only.md).
+    wifi_init_once();
     start_webserver();
-    start_dns();
 }

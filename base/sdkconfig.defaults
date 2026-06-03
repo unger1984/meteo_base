@@ -1,4 +1,6 @@
 # Дефолты проекта (применяются при регенерации sdkconfig).
+# Цель платы — ESP32 (фиксируем, чтобы переживало set-target/fullclean).
+CONFIG_IDF_TARGET="esp32"
 # Размер флеша платы — 4 МБ (CH340/ESP32 DevKit). Без этого загрузчик
 # использует 2 МБ из заголовка образа и сыплет warning про несовпадение.
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y

@@ -1,5 +1,23 @@
+# Регистрация главного компонента ноды. В корне — только точка входа main.cpp,
+# остальное по папкам:
+#   app/     — C++-слой приложения (контроллер Node, мост к кнопке input);
+#   modes/   — C++-режимы работы (ОТПРАВКА/ПОИСК);
+#   drivers/ — низкоуровневые C-модули (кнопка, светодиод, питание/сон).
+# Подпапки в INCLUDE_DIRS, поэтому #include "<заголовок>" работает без пути.
+# Компонент espressif/button подтягивается по idf_component.yml,
+# esp_hw_support даёт esp_sleep.h (deep sleep, источники пробуждения).
 idf_component_register(
-    SRCS "main.c"
-    INCLUDE_DIRS "."
-    REQUIRES esp_driver_gpio esp_driver_gptimer
+    SRCS
+        "main.cpp"
+        "app/node.cpp"
+        "app/input.cpp"
+        "app/peer.cpp"
+        "app/espnow.cpp"
+        "modes/send_mode.cpp"
+        "modes/search_mode.cpp"
+        "drivers/button.c"
+        "drivers/led.c"
+        "drivers/power.c"
+    INCLUDE_DIRS "." "app" "modes" "drivers"
+    REQUIRES esp_driver_gpio esp_hw_support nvs_flash esp_wifi esp_netif esp_event common
 )

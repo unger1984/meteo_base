@@ -15,6 +15,14 @@
     <div class="row"><span>Температура</span><b id="temp">—</b></div>
   </div>
 
+  <h2>Ноды</h2>
+  <table id="nodes">
+    <thead>
+      <tr><th>Нода</th><th>Темп.</th><th>Влажн.</th><th>Давл.</th><th>Получено</th></tr>
+    </thead>
+    <tbody><tr><td colspan="5">нет нод</td></tr></tbody>
+  </table>
+
   <a class="btn" href="/settings">⚙️ Настройки</a>
 
   <script>
@@ -30,8 +38,29 @@
         }
       } catch (e) { /* нет связи — оставляем прочерки */ }
     }
+
+    // Ноды ESP-NOW: тянем список и обновляем таблицу.
+    const tbody = document.querySelector('#nodes tbody');
+    const f1 = v => (typeof v === 'number' ? v.toFixed(1) : '—');
+    async function updateNodes() {
+      try {
+        const r = await fetch('/api/nodes');
+        const list = await r.json();
+        if (!Array.isArray(list) || list.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="5">нет нод</td></tr>';
+          return;
+        }
+        tbody.innerHTML = list.map(n =>
+          `<tr><td>${n.mac}</td><td>${f1(n.temp)} °C</td><td>${f1(n.hum)} %</td>` +
+          `<td>${f1(n.pressure)} гПа</td><td>${n.time || '—'}</td></tr>`
+        ).join('');
+      } catch (e) { /* нет связи — оставляем как есть */ }
+    }
+
     update();
+    updateNodes();
     setInterval(update, 1000);
+    setInterval(updateNodes, 1500);  // автообновление списка нод
   </script>
 </body>
 </html>
