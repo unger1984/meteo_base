@@ -9,13 +9,14 @@ idf_component_register(
     SRCS
         "main.cpp"
         "bus/i2c_bus.c"
-        "drivers/blink.c"
+        "drivers/activity_led.c"
         "drivers/buzzer.c"
         "drivers/ds3231.c"
         "drivers/encoder.c"
         "display/display.c"
         "programs/program_clock.cpp"
         "programs/program_temp.cpp"
+        "programs/program_node.cpp"
         "programs/program_settings.cpp"
         "programs/program_alarm.cpp"
         "programs/program_manager.cpp"
@@ -27,7 +28,7 @@ idf_component_register(
         "net/espnow_rx.cpp"
         "net/node_registry.cpp"
     INCLUDE_DIRS "." "bus" "drivers" "display" "programs" "net"
-    REQUIRES esp_wifi nvs_flash esp_netif esp_event esp_driver_gpio esp_driver_i2c esp_driver_ledc esp_http_server lwip u8g2 common
+    REQUIRES esp_wifi nvs_flash esp_netif esp_event esp_timer esp_driver_gpio esp_driver_i2c esp_driver_ledc esp_http_server lwip u8g2 common
     # Вшиваем статику веб-портала в прошивку. EMBED_TXTFILES добавляет
     # завершающий \0, поэтому массивы можно отдавать как C-строки.
     EMBED_TXTFILES

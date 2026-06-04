@@ -9,6 +9,7 @@
 
 #include "node_registry.hpp"
 #include "espnow_proto.h"      // общий протокол (common/)
+#include "activity_led.h"      // синий LED — индикация обмена с нодой
 
 extern "C" {
 #include "ds3231.h"
@@ -87,7 +88,12 @@ void send_sleep_resp(const uint8_t *mac)
     resp.hdr.version = ESPNOW_VERSION;
     resp.hdr.type    = ESPNOW_DATA_RESP;
     resp.sleep_seconds = (uint16_t)base_node_sleep_seconds();
-    esp_now_send(mac, reinterpret_cast<const uint8_t *>(&resp), sizeof resp);
+    esp_err_t err = esp_now_send(mac, reinterpret_cast<const uint8_t *>(&resp), sizeof resp);
+
+    // Диагностика: канал базы при отправке ответа и результат постановки в TX.
+    uint8_t ch = 0; wifi_second_chan_t sec;
+    esp_wifi_get_channel(&ch, &sec);
+    ESP_LOGI(TAG, "ответ ноде на канале %u: send=%s", ch, esp_err_to_name(err));
 }
 
 void rx_task(void *)
@@ -97,11 +103,13 @@ void rx_task(void *)
         if (xQueueReceive(s_q, &ev, portMAX_DELAY) != pdTRUE) continue;
 
         if (ev.type == ESPNOW_PAIR_REQ) {
+            activity_led_blip();           // подсветка обмена (сопряжение)
             node_registry::touch(ev.mac);
             send_pair_resp(ev.mac);
             ESP_LOGI(TAG, "сопряжение: %02X:%02X:%02X:%02X:%02X:%02X",
                      ev.mac[0], ev.mac[1], ev.mac[2], ev.mac[3], ev.mac[4], ev.mac[5]);
         } else if (ev.type == ESPNOW_DATA && ev.has_data) {
+            activity_led_blip();           // подсветка обмена (данные)
             char ts[16];
             rtc_now(ts, sizeof ts);
             node_registry::update(ev.mac, ev.data.temp, ev.data.hum, ev.data.pressure, ts);
@@ -131,6 +139,17 @@ static void on_recv(const esp_now_recv_info_t *info, const uint8_t *data, int le
     }
     xQueueSend(s_q, &ev, 0);   // не блокируемся в колбэке
 }
+
+// Колбэк отправки: дошёл ли наш ответ ноде (ACK). Диагностика дальности —
+// видно, теряется ли DATA_RESP на пути база→нода. В IDF v6 первый аргумент —
+// wifi_tx_info_t (MAC получателя в des_addr), а не указатель на MAC.
+static void on_sent(const wifi_tx_info_t *info, esp_now_send_status_t status)
+{
+    const uint8_t *mac = info->des_addr;
+    ESP_LOGI(TAG, "ответ ноде %02X:%02X:%02X:%02X:%02X:%02X: %s",
+             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
+             status == ESP_NOW_SEND_SUCCESS ? "ACK" : "нет ACK");
+}
 }
 
 void espnow_rx_start(void)
@@ -152,6 +171,7 @@ void espnow_rx_start(void)
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
     ESP_ERROR_CHECK(esp_now_init());
     ESP_ERROR_CHECK(esp_now_register_recv_cb(on_recv));
+    ESP_ERROR_CHECK(esp_now_register_send_cb(on_sent));   // ACK-диагностика ответов
 
     uint8_t ch = 0;
     wifi_second_chan_t sec;

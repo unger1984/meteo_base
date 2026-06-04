@@ -243,8 +243,9 @@
       const d = new Date();
       await fetch('/api/clock', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ h: d.getHours(), mi: d.getMinutes(),
-          d: d.getDate(), mo: d.getMonth() + 1, y: d.getFullYear() }) });
+        body: JSON.stringify({ h: d.getHours(), mi: d.getMinutes(), s: d.getSeconds(),
+          d: d.getDate(), mo: d.getMonth() + 1, y: d.getFullYear(),
+          wd: d.getDay() || 7 }) });
       $('msg').textContent = 'Время установлено ✓';
       setTimeout(() => $('msg').textContent = '', 1500);
     };

@@ -12,7 +12,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
-#include "blink.h"
+#include "activity_led.h"
 #include "buzzer.h"
 #include "captive_portal.h"
 #include "i2c_bus.h"
@@ -23,8 +23,10 @@
 #include "program_manager.hpp"
 #include "program_clock.hpp"
 #include "program_temp.hpp"
+#include "program_node.hpp"
 #include "program_settings.hpp"
 #include "program_alarm.hpp"
+#include "node_registry.hpp"
 #include "web_api.hpp"
 
 // Программы создаём статически (живут всё время работы).
@@ -32,6 +34,9 @@ static ClockProgram    s_clock;
 static TempProgram     s_temp;
 static SettingsProgram s_settings;
 static AlarmProgram    s_alarm;
+
+// По экрану на каждый слот реестра нод (пустые скрыты через enabled()).
+static NodeProgram     s_nodes[node_registry::MAX];
 
 // Колбэк энкодера → менеджер программ.
 static void on_encoder(encoder_event_t ev)
@@ -61,7 +66,7 @@ extern "C" void app_main(void)
     // Радио (AP или клиент) поднимается ПОЗЖЕ из s_settings.load() — сначала
     // читаем настройки, потом поднимаем эфир в нужном режиме (см. docs/espnow-wifi-coexist.md).
     captive_portal_start();
-    blink_start();
+    activity_led_init();   // синий LED: индикация обмена с нодами по ESP-NOW
     buzzer_init();
 
     // Две шины I2C и дисплей.
@@ -78,6 +83,10 @@ extern "C" void app_main(void)
     s_alarm.load();                     // время будильника из NVS
     g_programs.add(&s_clock);   // часы — первый (домашний) экран
     g_programs.add(&s_temp);
+    for (int i = 0; i < node_registry::MAX; ++i) {   // экраны нод — после температуры
+        s_nodes[i].setIndex(i);
+        g_programs.add(&s_nodes[i]);
+    }
     g_programs.add(&s_alarm);
     g_programs.add(&s_settings); // настройки — последний экран
     s_settings.load();   // настройки из NVS + применить (после add — менеджер готов)

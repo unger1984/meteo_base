@@ -8,7 +8,7 @@
 #include <cstdio>
 
 namespace {
-constexpr int MAX_NODES = 8;
+constexpr int MAX_NODES = node_registry::MAX;
 constexpr char NVS_NS[] = "nodes";   // имена нод: ключ = MAC hex, значение = имя
 
 NodeEntry         s_nodes[MAX_NODES];

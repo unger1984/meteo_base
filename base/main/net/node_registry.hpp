@@ -20,6 +20,8 @@ struct NodeEntry {
 
 namespace node_registry {
 
+constexpr int MAX = 8;   // ёмкость реестра (макс. число нод; столько же экранов)
+
 void touch(const uint8_t mac[6]);                                   // зарегистрировать ноду (сопряжение)
 void update(const uint8_t mac[6], float temp, float hum,
             float pressure, const char *time_str);                 // обновить данные (добавит, если новой)

@@ -28,6 +28,7 @@ uint8_t           g_resp_mac[6];       // MAC ответившего приём�
 
 std::atomic<bool>     g_got_sleep{false};   // пришёл DATA_RESP
 std::atomic<uint16_t> g_sleep_seconds{0};   // интервал сна из ответа базы
+std::atomic<bool>     g_data_acked{false};  // MAC-ACK на последнюю DATA (доставка)
 
 esp_err_t send_pair_req()
 {
@@ -56,6 +57,14 @@ static void on_recv(const esp_now_recv_info_t *info, const uint8_t *data, int le
         g_got_sleep.store(true);
     }
 }
+
+// Колбэк отправки: дошёл ли наш кадр до базы (MAC-ACK). Это подтверждение
+// доставки DATA — не зависит от того, вернулся ли ответ DATA_RESP.
+static void on_sent(const wifi_tx_info_t *info, esp_now_send_status_t status)
+{
+    (void)info;
+    g_data_acked.store(status == ESP_NOW_SEND_SUCCESS);
+}
 }
 
 void espnow::init()
@@ -69,9 +78,11 @@ void espnow::init()
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));        // STA, без подключения
     ESP_ERROR_CHECK(esp_wifi_start());
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));          // не спать — иначе проспим PAIR_RESP
+    esp_wifi_set_max_tx_power(84);                           // TX на максимум (21 dBm) — дальность
 
     ESP_ERROR_CHECK(esp_now_init());
     ESP_ERROR_CHECK(esp_now_register_recv_cb(on_recv));
+    ESP_ERROR_CHECK(esp_now_register_send_cb(on_sent));   // MAC-ACK = доставка DATA
 
     // Broadcast-пир для PAIR_REQ (channel 0 = текущий канал).
     esp_now_peer_info_t bc = {};
@@ -117,10 +128,12 @@ bool espnow::send_data(const peer::Peer &p, float temp, float hum, float pressur
 {
     esp_wifi_set_channel(p.channel, WIFI_SECOND_CHAN_NONE);
 
-    // Убедиться, что приёмник добавлен как пир на нужном канале.
+    // Пир базы с channel=0 (= текущий канал, который мы только что выставили),
+    // как у рабочего broadcast-пира и как у базы. С приколоченным каналом
+    // (p.channel) приём ответа на ноде ломался — теряли DATA_RESP.
     esp_now_peer_info_t pi = {};
     memcpy(pi.peer_addr, p.mac, 6);
-    pi.channel = p.channel;
+    pi.channel = 0;
     pi.ifidx   = WIFI_IF_STA;
     pi.encrypt = false;
     if (esp_now_is_peer_exist(p.mac)) {
@@ -128,6 +141,11 @@ bool espnow::send_data(const peer::Peer &p, float temp, float hum, float pressur
     } else {
         esp_now_add_peer(&pi);
     }
+
+    // Диагностика: фактический канал ноды при отправке/приёме ответа.
+    uint8_t ch = 0; wifi_second_chan_t sec;
+    esp_wifi_get_channel(&ch, &sec);
+    ESP_LOGI(TAG, "DATA на канале %u (пир кан %u)", ch, p.channel);
 
     espnow_data_t msg = {};
     msg.hdr.magic   = ESPNOW_MAGIC;
@@ -137,7 +155,8 @@ bool espnow::send_data(const peer::Peer &p, float temp, float hum, float pressur
     msg.hum      = hum;
     msg.pressure = pressure;
 
-    g_got_sleep.store(false);   // ждём ответ только на эту отправку
+    g_got_sleep.store(false);    // ждём ответ только на эту отправку
+    g_data_acked.store(false);   // статус доставки этой отправки — пока неизвестен
     return esp_now_send(p.mac, reinterpret_cast<const uint8_t *>(&msg), sizeof msg) == ESP_OK;
 }
 
@@ -151,4 +170,9 @@ bool espnow::wait_sleep(uint16_t &seconds, int timeout_ms)
     }
     seconds = g_sleep_seconds.load();
     return true;
+}
+
+bool espnow::data_acked()
+{
+    return g_data_acked.load();
 }

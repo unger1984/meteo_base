@@ -198,7 +198,8 @@ esp_err_t api_config_post(httpd_req_t *req)
 }
 
 // POST /api/clock — нужна сессия: установить текущее время часов (DS3231).
-// Тело: {"h":..,"mi":..,"d":..,"mo":..,"y":..}
+// Тело: {"h":..,"mi":..,"s":..,"d":..,"mo":..,"y":..,"wd":..}
+// (s — секунды, wd — день недели 1..7; оба необязательны, дефолт 0 и 1).
 esp_err_t api_clock_post(httpd_req_t *req)
 {
     if (!session_valid(req)) return deny(req);
@@ -214,18 +215,20 @@ esp_err_t api_clock_post(httpd_req_t *req)
         ds3231_time_t t = {};
         cJSON *h = cJSON_GetObjectItem(root, "h");
         cJSON *mi = cJSON_GetObjectItem(root, "mi");
+        cJSON *s = cJSON_GetObjectItem(root, "s");
         cJSON *d = cJSON_GetObjectItem(root, "d");
         cJSON *mo = cJSON_GetObjectItem(root, "mo");
         cJSON *y = cJSON_GetObjectItem(root, "y");
+        cJSON *wd = cJSON_GetObjectItem(root, "wd");
         if (cJSON_IsNumber(h) && cJSON_IsNumber(mi) && cJSON_IsNumber(d) &&
             cJSON_IsNumber(mo) && cJSON_IsNumber(y)) {
             t.hours = (uint8_t)h->valuedouble;
             t.minutes = (uint8_t)mi->valuedouble;
-            t.seconds = 0;
+            t.seconds = cJSON_IsNumber(s) ? (uint8_t)s->valuedouble : 0;
             t.day = (uint8_t)d->valuedouble;
             t.month = (uint8_t)mo->valuedouble;
             t.year = (uint16_t)y->valuedouble;
-            t.weekday = 1;
+            t.weekday = cJSON_IsNumber(wd) ? (uint8_t)wd->valuedouble : 1;
             ok = (ds3231_set_time(&t) == ESP_OK);
         }
         cJSON_Delete(root);

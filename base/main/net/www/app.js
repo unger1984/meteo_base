@@ -16,35 +16,6 @@ function renderSensors() {
   }
 }
 
-// ---- Управление миганием через REST API ----
-const toggle = document.querySelector('#blink-toggle');
-
-// Считываем текущее состояние мигания с прошивки и ставим переключатель.
-async function loadBlink() {
-  try {
-    const r = await fetch('/api/blink');
-    const j = await r.json();
-    toggle.checked = j.enabled;
-  } catch (e) {
-    console.error('Не удалось получить состояние мигания', e);
-  }
-}
-
-// При переключении — отправляем новое состояние на прошивку.
-toggle.addEventListener('change', async () => {
-  try {
-    const r = await fetch('/api/blink', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled: toggle.checked }),
-    });
-    const j = await r.json();
-    toggle.checked = j.enabled;  // синхронизируемся с тем, что реально применилось
-  } catch (e) {
-    console.error('Не удалось переключить мигание', e);
-  }
-});
-
 // ---- Текущие дата/время с устройства (часы DS3231) ----
 async function loadTime() {
   try {
@@ -59,6 +30,5 @@ async function loadTime() {
 }
 
 renderSensors();
-loadBlink();
 loadTime();
 setInterval(loadTime, 1000);  // обновляем время раз в секунду

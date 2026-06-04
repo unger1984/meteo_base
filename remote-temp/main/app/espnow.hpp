@@ -24,4 +24,10 @@ bool send_data(const peer::Peer &p, float temp, float hum, float pressure);
 // true + seconds, если ответ пришёл; false — база не ответила за это время.
 bool wait_sleep(uint16_t &seconds, int timeout_ms);
 
+// Подтверждена ли доставка ПОСЛЕДНЕЙ отправки на MAC-уровне (ESP-NOW ACK от
+// базы). Это «база приняла кадр» — не зависит от ответа DATA_RESP (тот может
+// потеряться на обратном пути). Валидно после send_data() + паузы (ACK приходит
+// за единицы мс, к концу wait_sleep уже известен).
+bool data_acked();
+
 } // namespace espnow

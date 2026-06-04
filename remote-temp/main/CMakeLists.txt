@@ -19,6 +19,7 @@ idf_component_register(
         "modes/search_mode.cpp"
         "drivers/button.c"
         "drivers/led.c"
+        "drivers/status_led.c"
         "drivers/power.c"
         "drivers/i2c_bus.c"
         "drivers/aht20.c"

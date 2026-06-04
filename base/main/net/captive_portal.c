@@ -23,8 +23,6 @@
 #include "freertos/task.h"
 #include "lwip/sockets.h"
 #include "dhcpserver/dhcpserver.h"  // OFFER_DNS
-#include "cJSON.h"
-#include "blink.h"
 #include "ds3231.h"
 #include "web_api.hpp"
 #include "espnow_rx.hpp"   // пере-инициализация приёмника при смене режима Wi-Fi
@@ -108,43 +106,6 @@ static esp_err_t captive_handler(httpd_req_t *req, httpd_err_code_t err)
     httpd_resp_set_hdr(req, "Connection", "close");
     httpd_resp_send(req, NULL, 0);
     return ESP_OK;
-}
-
-// Отправляет текущее состояние мигания в виде JSON.
-static esp_err_t send_blink_state(httpd_req_t *req)
-{
-    char resp[24];
-    snprintf(resp, sizeof(resp), "{\"enabled\":%s}", blink_get_enabled() ? "true" : "false");
-    httpd_resp_set_type(req, "application/json");
-    return httpd_resp_send(req, resp, HTTPD_RESP_USE_STRLEN);
-}
-
-// GET /api/blink — вернуть текущее состояние.
-static esp_err_t api_blink_get(httpd_req_t *req)
-{
-    return send_blink_state(req);
-}
-
-// POST /api/blink — принять {"enabled": bool} и применить.
-static esp_err_t api_blink_post(httpd_req_t *req)
-{
-    char buf[64];
-    int len = httpd_req_recv(req, buf, sizeof(buf) - 1);
-    if (len <= 0) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "empty body");
-        return ESP_FAIL;
-    }
-    buf[len] = '\0';
-
-    cJSON *root = cJSON_Parse(buf);
-    if (root) {
-        cJSON *enabled = cJSON_GetObjectItem(root, "enabled");
-        if (cJSON_IsBool(enabled)) {
-            blink_set_enabled(cJSON_IsTrue(enabled));
-        }
-        cJSON_Delete(root);
-    }
-    return send_blink_state(req);  // отвечаем актуальным состоянием
 }
 
 static void start_webserver(void)
